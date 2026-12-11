@@ -1,0 +1,47 @@
+# ============================================
+# Smart Kirana Mobile (Expo / Android) — .gitignore
+# ============================================
+
+# --- Dependencies ---
+node_modules/
+
+# --- Expo & Metro ---
+.expo/
+.expo-shared/
+dist/
+web-build/
+expo-env.d.ts
+.metro-health-check*
+
+# --- Local Environment & Secrets (NEVER COMMIT) ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p8
+*.p12
+*.jks
+*.keystore
+*.mobileprovision
+google-services.json
+
+# --- Native Android / Build Artifacts ---
+.kotlin/
+*.orig.*
+android/
+ios/
+*.apk
+*.aab
+
+# --- Debug & Logs ---
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+logs/
+*.log
+
+# --- TypeScript & OS ---
+*.tsbuildinfo
+.DS_Store
+Thumbs.db

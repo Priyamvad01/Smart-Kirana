@@ -1,0 +1,7 @@
+export {
+  APP_NAME,
+  APP_TAGLINE,
+  DEFAULT_LANGUAGE,
+  PLATFORM_LABEL,
+  SUPPORTED_LANGUAGES,
+} from "./app";

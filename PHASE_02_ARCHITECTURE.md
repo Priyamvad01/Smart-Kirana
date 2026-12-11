@@ -179,9 +179,9 @@ The backend follows a **modular monolith** pattern separated cleanly by domain a
    - **Local Development (`ENV=local`):** Mock OTP adapter logs/returns test OTP safely only in dev mode (`DEBUG_MOCK_OTP`).
    - **Production:** Primary dispatch via **WhatsApp OTP provider**; if WhatsApp delivery fails or errors, automatic fallback to **SMS OTP provider** (exact production vendor `PENDING APPROVAL` — see Section 23).
 
-### 7.3 JWT Lifecycle (`PROPOSED` Token Specs — Phase 16)
-- **Access Token:** Short-lived JWT (e.g., 30 minutes `PROPOSED`) signed with HS256/RS256 containing `sub` (user_id), `role` (`CUSTOMER` | `SHOPKEEPER`), `store_id`, `jti`, `exp`.
-- **Refresh Token:** Longer-lived opaque/JWT refresh token stored hashed in DB (`user_sessions`) so **Logout** and **PIN Reset** immediately revoke active sessions across devices.
+### 7.3 JWT Lifecycle (Approved `ARCH-06` Specs — Phase 16)
+- **Access Token:** Short-lived **15-minute** JWT signed with HS256 containing `sub` (`user_id`), `sid` (`user_sessions.id`), `role` (`CUSTOMER` | `SHOPKEEPER`), `store_id`, `type` (`"access"`), `iss`, `aud`, `jti`, `iat`, `nbf`, `exp`.
+- **Refresh Token:** Longer-lived **30-day** opaque rotatable refresh token (`skrt_<session_id>.<secret>`) stored hashed in DB (`user_sessions`) with **mandatory rotation on every refresh** and **reuse detection** (revoking the affected session/token family upon stale-token replay), so **Logout**, **Token Reuse**, and **PIN Reset** immediately revoke active sessions.
 
 ---
 
@@ -473,7 +473,7 @@ Per Phase 2 rules, no unresolved technical choices have been silently finalized.
 | **ARCH-03** | **FastAPI ORM & PostgreSQL Driver Stack** | **Proposed:** `SQLAlchemy 2.0` (async with `asyncpg` or sync with `psycopg3`) + `Alembic` for schema migrations. | `PROPOSED / PENDING APPROVAL` | Phase 3 / Phase 6–9 |
 | **ARCH-04** | **PDF Invoice Generation Mechanism** | **Proposed:** Generate PDF on-device with `expo-print` from HTML receipt template (works even offline/fast for Android Share) **or** generate PDF on FastAPI backend (`WeasyPrint`/`ReportLab`) and download for sharing. | `PROPOSED / PENDING APPROVAL` | Phase 48–49 |
 | **ARCH-05** | **React Native Navigation & Client State Stack** | **Proposed:** `Expo Router` (or `React Navigation`) + `TanStack Query` (server cache) + `React Context` (auth/language) + `expo-secure-store` (JWT storage). | `PROPOSED / PENDING APPROVAL` | Phase 3 / Phase 20–24 |
-| **ARCH-06** | **JWT Access/Refresh Token Lifetimes & PIN Rules** | **Proposed:** 4-digit or 6-digit numeric PIN; 30-minute JWT access token + 30-day rotatable refresh token; max 5 wrong PIN attempts before temporary lockout. | `PROPOSED / PENDING APPROVAL` | Phase 13–16 |
+| **ARCH-06** | **JWT Access/Refresh Token Lifetimes & PIN Rules** | **Approved:** 4–6 digit numeric PIN; **15-minute** JWT access token + **30-day** rotatable refresh token with mandatory rotation, reuse detection, and family/session revocation + server-side logout revocation; max **5** wrong PIN attempts before **15-minute** temporary lockout. | `APPROVED (2026-12-11)` | Phase 13–16 |
 | **ARCH-07** | **Production Hosting, Domain, Server & DB Deployment (`Q-08`)** | Intentionally deferred per owner decision. | `DEFERRED TO PHASE 70` | Phase 70 |
 
 ---

@@ -1,0 +1,12 @@
+fastapi==0.167.0
+uvicorn[standard]==0.56.0
+pydantic==2.14.4
+pydantic-settings==2.16.4
+# Windows Smart App Control compatibility: install pure-Python SQLAlchemy without C-extensions:
+#   DISABLE_SQLALCHEMY_CEXT=1 pip install --no-binary sqlalchemy SQLAlchemy==2.1.10
+SQLAlchemy==2.1.10
+alembic==1.20.1
+psycopg==3.3.10
+PyJWT==2.15.1
+pytest==9.2.0
+httpx2==2.18.1
