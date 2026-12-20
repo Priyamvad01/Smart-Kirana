@@ -32,6 +32,7 @@ from app.models import (
     UdhaarLedgerEntry,
     User,
     UserSession,
+    WhatsappNotificationDelivery,
     WhatsappShareLog,
 )
 
@@ -59,13 +60,14 @@ EXPECTED_TABLES: set[str] = {
     "fcm_device_tokens",
     "notifications",
     "notification_outbox",
+    "whatsapp_notification_deliveries",
     "whatsapp_share_logs",
 }
 
 
 def test_all_24_tables_registered_and_exported() -> None:
-    """Verify Base.metadata contains the exact 24 approved tables and nothing else."""
-    assert len(EXPECTED_TABLES) == 24
+    """Verify Base.metadata contains the exact approved domain tables (24 initial + 1 WhatsApp delivery)."""
+    assert len(EXPECTED_TABLES) == 25
     assert set(Base.metadata.tables.keys()) == EXPECTED_TABLES
 
     expected_model_classes = {
@@ -92,9 +94,10 @@ def test_all_24_tables_registered_and_exported() -> None:
         FcmDeviceToken,
         Notification,
         NotificationOutbox,
+        WhatsappNotificationDelivery,
         WhatsappShareLog,
     }
-    assert len(expected_model_classes) == 24
+    assert len(expected_model_classes) == 25
     for model_cls in expected_model_classes:
         assert hasattr(models_pkg, model_cls.__name__)
 
@@ -104,7 +107,7 @@ def test_mappers_and_bidirectional_relationships_configure_cleanly() -> None:
     configure_mappers()
 
     mappers = list(Base.registry.mappers)
-    assert len(mappers) == 24
+    assert len(mappers) == 25
 
     for mapper in mappers:
         for rel in mapper.relationships:

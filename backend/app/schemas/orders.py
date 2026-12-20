@@ -432,6 +432,17 @@ class ShopkeeperOrderBillSummaryData(BaseModel):
     unfulfilled_items: list[ShopkeeperUnfulfilledItemData]
 
 
+class ShopkeeperInvoiceStoreData(BaseModel):
+    """Store header and contact metadata exposed for invoice receipt rendering."""
+
+    store_id: uuid.UUID
+    name_en: str
+    name_hi: str | None = None
+    phone_number: str | None = None
+    address_line: str | None = None
+    opening_hours: str | None = None
+
+
 class ShopkeeperInvoiceItemData(BaseModel):
     """Immutable invoice line-item snapshot persisted upon final invoice generation."""
 
@@ -453,6 +464,7 @@ class ShopkeeperInvoiceData(BaseModel):
     invoice_number: str
     invoice_source: Literal["APP_ORDER", "WALKIN_POS"]
     store_id: uuid.UUID
+    store: ShopkeeperInvoiceStoreData | None = None
     order_id: uuid.UUID | None = None
     order_number: str | None = None
     customer: ShopkeeperOrderCustomerDetailData
@@ -462,4 +474,33 @@ class ShopkeeperInvoiceData(BaseModel):
     is_immutable: bool = True
     item_count: int = Field(ge=0)
     items: list[ShopkeeperInvoiceItemData]
+    created_at: datetime
+
+
+ShopkeeperAndroidShareOutcome = Literal[
+    "SHARE_SHEET_OPENED",
+    "CANCELLED",
+    "UNAVAILABLE",
+    "SHARE_FAILED",
+]
+
+
+class ShopkeeperInvoiceShareLogRequest(BaseModel):
+    """Truthful Android native Share Sheet attempt log payload for an issued invoice."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    channel: Literal["ANDROID_SHARE"] = "ANDROID_SHARE"
+    share_outcome: ShopkeeperAndroidShareOutcome
+
+
+class ShopkeeperInvoiceShareLogData(BaseModel):
+    """Persisted share-attempt audit entry in whatsapp_share_logs (never assumes WhatsApp delivery)."""
+
+    share_log_id: uuid.UUID
+    store_id: uuid.UUID
+    invoice_id: uuid.UUID
+    channel: Literal["ANDROID_SHARE", "CLOUD_API"]
+    share_outcome: str
+    shared_by_user_id: uuid.UUID
     created_at: datetime

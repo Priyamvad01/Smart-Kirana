@@ -1,5 +1,7 @@
 """Service layer for Phase 19 Shopkeeper Profile & Store Information Management."""
 
+from datetime import UTC, datetime
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -49,6 +51,8 @@ def _build_shopkeeper_profile(
         full_name=user.full_name,
         mobile_number=user.mobile_number,
         preferred_language=preferred_lang,
+        whatsapp_notifications_enabled=bool(user.whatsapp_notifications_enabled),
+        whatsapp_consent_updated_at=user.whatsapp_consent_updated_at,
         is_active=user.is_active,
         created_at=user.created_at,
         updated_at=user.updated_at,
@@ -120,6 +124,10 @@ def update_shopkeeper_profile(
     if payload.preferred_language is not None:
         user.preferred_language = payload.preferred_language
         updated_fields.append("preferred_language")
+    if payload.whatsapp_notifications_enabled is not None:
+        user.whatsapp_notifications_enabled = payload.whatsapp_notifications_enabled
+        user.whatsapp_consent_updated_at = datetime.now(UTC)
+        updated_fields.append("whatsapp_notifications_enabled")
 
     db.commit()
     db.refresh(user)

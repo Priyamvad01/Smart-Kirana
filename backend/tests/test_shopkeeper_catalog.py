@@ -565,3 +565,12 @@ def test_catalog_rbac_and_strict_store_isolation() -> None:
         assert [p["store_id"] for p in cust_a_prods] == [str(store_a.id)]
         assert [p["store_id"] for p in cust_b_prods] == [str(store_b.id)]
         assert cust_a_prods[0]["id"] != cust_b_prods[0]["id"]
+
+        # Literal % / _ wildcards in shopkeeper product search do not match unrelated products.
+        wildcard_res = client.get(
+            "/api/v1/shopkeeper/products",
+            params={"search": "%", "include_inactive": "false"},
+            headers={"Authorization": f"Bearer {shop_a}"},
+        )
+        assert wildcard_res.status_code == 200
+        assert wildcard_res.json()["data"]["products"] == []

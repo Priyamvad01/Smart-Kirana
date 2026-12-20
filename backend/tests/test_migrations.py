@@ -49,6 +49,7 @@ EXPECTED_DOMAIN_TABLES: set[str] = {
     "fcm_device_tokens",
     "notifications",
     "notification_outbox",
+    "whatsapp_notification_deliveries",
     "whatsapp_share_logs",
 }
 
@@ -130,7 +131,7 @@ def _assert_schema_objects_present(engine: Engine) -> None:
                 )
             ).scalars()
         )
-        assert len(tables) == 24
+        assert len(tables) == 25
         assert tables == EXPECTED_DOMAIN_TABLES
         assert "store_counters" not in tables
 
@@ -274,17 +275,17 @@ def test_alembic_rejects_non_postgresql_url_without_exposing_password() -> None:
     cfg = _make_alembic_config("sqlite+pysqlite:///:memory:")
     with pytest.raises(DatabaseConfigurationError):
         command.current(cfg)
-    assert ScriptDirectory.from_config(cfg).get_current_head() == "713410bd5b63"
+    assert ScriptDirectory.from_config(cfg).get_current_head() == "a94c2f3e8d10"
 
 
 def test_primary_database_matches_migrated_schema_read_only() -> None:
-    """Verify primary smart_kirana DB is at head with all 24 tables, triggers, sequences, and indexes."""
+    """Verify primary smart_kirana DB is at head with all approved tables, triggers, sequences, and indexes."""
     engine = get_engine()
     with engine.connect() as conn:
         alembic_ver = conn.execute(
             text("SELECT version_num FROM alembic_version")
         ).scalar_one()
-        assert alembic_ver == "713410bd5b63"
+        assert alembic_ver == "a94c2f3e8d10"
 
     _assert_schema_objects_present(engine)
 

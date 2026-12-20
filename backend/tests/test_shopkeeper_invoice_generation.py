@@ -551,7 +551,9 @@ def test_final_invoice_generation_eligibility_snapshots_sequential_and_post_invo
 
         with session_factory() as db:
             assert db.scalar(select(Payment)) is None
-            assert db.scalar(select(UdhaarLedgerEntry)) is None
+            udhaar_rows = list(db.scalars(select(UdhaarLedgerEntry)))
+            assert len(udhaar_rows) == 2
+            assert all(r.entry_type == "INVOICE_DEBIT" and r.credit_amount == 0 for r in udhaar_rows)
 
 
 def test_invoice_concurrency_atomic_rollback_cancelled_rbac_and_cross_store_isolation() -> None:

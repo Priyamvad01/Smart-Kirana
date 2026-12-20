@@ -4,13 +4,15 @@ from datetime import datetime
 from typing import Literal
 import uuid
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.utils.phone import normalize_mobile_number
 
 
 class CustomerRegistrationOtpRequest(BaseModel):
     """Payload to request a registration OTP for a customer's mobile number."""
+
+    model_config = ConfigDict(extra="forbid")
 
     mobile_number: str = Field(max_length=20)
     store_id: uuid.UUID | None = None
@@ -33,6 +35,8 @@ class CustomerRegistrationOtpData(BaseModel):
 
 class CustomerRegistrationRequest(BaseModel):
     """Payload to verify OTP and complete customer registration with Phone + PIN."""
+
+    model_config = ConfigDict(extra="forbid")
 
     mobile_number: str = Field(max_length=20)
     otp_code: str = Field(min_length=4, max_length=8)
@@ -57,6 +61,8 @@ class CustomerRegistrationRequest(BaseModel):
     @field_validator("full_name")
     @classmethod
     def validate_full_name(cls, value: str) -> str:
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("Full name contains invalid control characters.")
         cleaned = " ".join(value.strip().split())
         if len(cleaned) < 2:
             raise ValueError("Full name must contain at least 2 characters.")

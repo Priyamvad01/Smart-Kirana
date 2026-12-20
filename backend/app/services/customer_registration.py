@@ -93,14 +93,14 @@ def _check_registration_eligibility(
     return existing_customer
 
 
-def request_customer_registration_otp(
+def dispatch_customer_registration_otp(
     db: Session,
     *,
     payload: CustomerRegistrationOtpRequest,
     settings: Settings,
     otp_service: OtpDeliveryService,
-) -> CustomerRegistrationOtpData:
-    """Generate, hash, dispatch (Q-01), and store a registration OTP for a customer."""
+) -> tuple[CustomerRegistrationOtpData, str]:
+    """Generate, hash, dispatch (Q-01), and store a registration OTP, returning metadata + OTP."""
     store = _resolve_active_store(db, payload.store_id)
     _check_registration_eligibility(
         db,
@@ -108,7 +108,7 @@ def request_customer_registration_otp(
         mobile_number=payload.mobile_number,
     )
 
-    _, delivery, expires_in_seconds = create_and_dispatch_otp(
+    otp_code, delivery, expires_in_seconds = create_and_dispatch_otp(
         db,
         store_id=store.id,
         mobile_number=payload.mobile_number,
@@ -126,13 +126,33 @@ def request_customer_registration_otp(
         delivery.delivery_status,
     )
 
-    return CustomerRegistrationOtpData(
-        store_id=store.id,
-        mobile_number_masked=mask_mobile_number(payload.mobile_number),
-        delivery_channel=delivery.channel_used,
-        delivery_status=delivery.delivery_status,
-        expires_in_seconds=expires_in_seconds,
+    return (
+        CustomerRegistrationOtpData(
+            store_id=store.id,
+            mobile_number_masked=mask_mobile_number(payload.mobile_number),
+            delivery_channel=delivery.channel_used,
+            delivery_status=delivery.delivery_status,
+            expires_in_seconds=expires_in_seconds,
+        ),
+        otp_code,
     )
+
+
+def request_customer_registration_otp(
+    db: Session,
+    *,
+    payload: CustomerRegistrationOtpRequest,
+    settings: Settings,
+    otp_service: OtpDeliveryService,
+) -> CustomerRegistrationOtpData:
+    """Public registration OTP entrypoint preserving non-disclosure of mock OTPs."""
+    result, _ = dispatch_customer_registration_otp(
+        db,
+        payload=payload,
+        settings=settings,
+        otp_service=otp_service,
+    )
+    return result
 
 
 def register_customer_with_otp(

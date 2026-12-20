@@ -1,4 +1,4 @@
-"""Pydantic schemas for Phase 41 Shopkeeper New / Unread Order Notification APIs."""
+"""Pydantic schemas for Phase 41 & Phase 62 In-App Notification Center APIs."""
 
 from datetime import datetime
 from typing import Literal
@@ -6,9 +6,11 @@ import uuid
 
 from pydantic import BaseModel, Field
 
+NotificationReadStatusFilterLiteral = Literal["ALL", "UNREAD", "READ"]
+
 
 class ShopkeeperNotificationData(BaseModel):
-    """Store- and recipient-scoped new-order notification summary."""
+    """Store- and recipient-scoped notification item returned in Notification Center lists."""
 
     notification_id: uuid.UUID
     store_id: uuid.UUID
@@ -16,7 +18,10 @@ class ShopkeeperNotificationData(BaseModel):
     notification_type: Literal["NEW_ORDER", "INVOICE_GENERATED", "PAYMENT_RECORDED"]
     reference_type: Literal["ORDER", "INVOICE", "PAYMENT"]
     reference_id: uuid.UUID
+    order_id: uuid.UUID | None = None
     order_number: str | None = None
+    invoice_id: uuid.UUID | None = None
+    invoice_number: str | None = None
     title_en: str
     title_hi: str
     body_en: str
@@ -27,11 +32,19 @@ class ShopkeeperNotificationData(BaseModel):
 
 
 class ShopkeeperNotificationListData(BaseModel):
-    """Paginated notification list with store-scoped unread notification count."""
+    """Paginated notification list with store- and recipient-scoped unread count."""
 
     store_id: uuid.UUID
     unread_count: int = Field(ge=0)
     notifications: list[ShopkeeperNotificationData]
+
+
+class UnreadNotificationCountData(BaseModel):
+    """Lightweight persisted unread notification count scoped to authenticated actor."""
+
+    store_id: uuid.UUID
+    recipient_user_id: uuid.UUID
+    unread_count: int = Field(ge=0)
 
 
 class MarkNotificationReadData(BaseModel):
@@ -43,7 +56,10 @@ class MarkNotificationReadData(BaseModel):
     notification_type: Literal["NEW_ORDER", "INVOICE_GENERATED", "PAYMENT_RECORDED"]
     reference_type: Literal["ORDER", "INVOICE", "PAYMENT"]
     reference_id: uuid.UUID
+    order_id: uuid.UUID | None = None
     order_number: str | None = None
+    invoice_id: uuid.UUID | None = None
+    invoice_number: str | None = None
     is_read: bool
     read_at: datetime | None
     unread_count: int = Field(ge=0)

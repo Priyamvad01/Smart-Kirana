@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Literal
 import uuid
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.utils.phone import normalize_mobile_number
 from app.utils.security import normalize_invitation_code
@@ -12,6 +12,8 @@ from app.utils.security import normalize_invitation_code
 
 class ShopkeeperRegistrationOtpRequest(BaseModel):
     """Payload to authorize an invitation code and request a SHOPKEEPER_ACTIVATE OTP."""
+
+    model_config = ConfigDict(extra="forbid")
 
     store_id: uuid.UUID
     invitation_code: str = Field(min_length=8, max_length=128)
@@ -45,6 +47,8 @@ class ShopkeeperRegistrationOtpData(BaseModel):
 
 class ShopkeeperRegistrationRequest(BaseModel):
     """Payload to verify invitation code + OTP and register the SHOPKEEPER account."""
+
+    model_config = ConfigDict(extra="forbid")
 
     store_id: uuid.UUID
     invitation_code: str = Field(min_length=8, max_length=128)
@@ -82,6 +86,8 @@ class ShopkeeperRegistrationRequest(BaseModel):
     @field_validator("full_name")
     @classmethod
     def validate_full_name(cls, value: str) -> str:
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("Full name contains invalid control characters.")
         cleaned = " ".join(value.strip().split())
         if len(cleaned) < 2:
             raise ValueError("Full name must contain at least 2 characters.")

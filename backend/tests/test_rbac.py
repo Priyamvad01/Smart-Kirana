@@ -576,7 +576,7 @@ def test_privilege_escalation_payload_header_and_jwt_tampering_prevented() -> No
         with _make_test_client(
             session_factory, test_settings, otp_service=mock_otp_service
         ) as client:
-            # 1. Customer registration attempting to inject role="SHOPKEEPER" still produces CUSTOMER.
+            # 1. Customer registration attempting to inject role="SHOPKEEPER"/is_active is rejected 422 (extra="forbid").
             otp_req = client.post(
                 "/api/v1/customers/register/request-otp",
                 json={"store_id": str(store_a.id), "mobile_number": "9840000001"},
@@ -584,7 +584,7 @@ def test_privilege_escalation_payload_header_and_jwt_tampering_prevented() -> No
             assert otp_req.status_code == 200
             _, otp_code, _ = mock_otp_service.sent_otps[-1]
 
-            reg_resp = client.post(
+            reg_bad = client.post(
                 "/api/v1/customers/register",
                 json={
                     "store_id": str(store_a.id),
@@ -596,17 +596,39 @@ def test_privilege_escalation_payload_header_and_jwt_tampering_prevented() -> No
                     "is_active": True,
                 },
             )
+            assert reg_bad.status_code == 422
+
+            reg_resp = client.post(
+                "/api/v1/customers/register",
+                json={
+                    "store_id": str(store_a.id),
+                    "mobile_number": "9840000001",
+                    "otp_code": otp_code,
+                    "full_name": "Escalation Tester",
+                    "pin": "5678",
+                },
+            )
             assert reg_resp.status_code == 201
             assert reg_resp.json()["data"]["role"] == "CUSTOMER"
 
-            # 2. Login sending extra role="SHOPKEEPER" cannot alter DB/token role.
-            login_resp = client.post(
+            # 2. Login sending extra role="SHOPKEEPER" is rejected 422 (extra="forbid"); valid login remains CUSTOMER.
+            login_bad = client.post(
                 "/api/v1/auth/login",
                 json={
                     "store_id": str(store_a.id),
                     "mobile_number": "9840000001",
                     "pin": "5678",
                     "role": "SHOPKEEPER",
+                },
+            )
+            assert login_bad.status_code == 422
+
+            login_resp = client.post(
+                "/api/v1/auth/login",
+                json={
+                    "store_id": str(store_a.id),
+                    "mobile_number": "9840000001",
+                    "pin": "5678",
                 },
             )
             assert login_resp.status_code == 200

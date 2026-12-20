@@ -23,6 +23,7 @@ from app.schemas.catalog import (
     ShopkeeperProductUpdateRequest,
 )
 from app.schemas.common import PaginationMeta
+from app.services.payment_history import _escape_like
 from app.services.rbac import (
     ActorIdentity,
     apply_store_scope,
@@ -239,9 +240,10 @@ def list_shopkeeper_products(
         filters.append(Product.category_id == category_id)
     normalized_search = (search or "").strip()
     if normalized_search:
-        pattern = f"%{normalized_search}%"
+        pattern = f"%{_escape_like(normalized_search)}%"
         filters.append(
-            Product.name_en.ilike(pattern) | Product.name_hi.ilike(pattern)
+            Product.name_en.ilike(pattern, escape="\\")
+            | Product.name_hi.ilike(pattern, escape="\\")
         )
 
     total_items = int(

@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
+from app.core.rate_limit import require_rate_limit
 from app.schemas.common import ApiResponse
 from app.schemas.customer_registration import (
     CustomerRegistrationData,
@@ -34,6 +35,7 @@ def get_otp_delivery_service(
     response_model=ApiResponse[CustomerRegistrationOtpData],
     status_code=status.HTTP_200_OK,
     summary="Request OTP for customer registration",
+    dependencies=[Depends(require_rate_limit("customer_otp", "RATE_LIMIT_OTP_REQUEST_PER_MINUTE"))],
 )
 def request_registration_otp_endpoint(
     payload: CustomerRegistrationOtpRequest,
@@ -59,6 +61,7 @@ def request_registration_otp_endpoint(
     response_model=ApiResponse[CustomerRegistrationData],
     status_code=status.HTTP_201_CREATED,
     summary="Verify OTP and register a new customer account",
+    dependencies=[Depends(require_rate_limit("customer_register", "RATE_LIMIT_REGISTER_PER_MINUTE"))],
 )
 def register_customer_endpoint(
     payload: CustomerRegistrationRequest,

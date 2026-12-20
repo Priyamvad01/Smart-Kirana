@@ -23,6 +23,7 @@ from app.core.exceptions import (
 from app.core.logging import get_logger
 from app.models.billing import Invoice, InvoiceItem
 from app.models.catalog import Customer, Product
+from app.models.notification import WhatsappShareLog
 from app.models.order import Order, OrderItem
 from app.models.store_auth import Store, User
 from app.schemas.common import PaginationMeta
@@ -34,6 +35,9 @@ from app.schemas.orders import (
     ShopkeeperBillableItemLineData,
     ShopkeeperInvoiceData,
     ShopkeeperInvoiceItemData,
+    ShopkeeperInvoiceShareLogData,
+    ShopkeeperInvoiceShareLogRequest,
+    ShopkeeperInvoiceStoreData,
     ShopkeeperOrderBillSummaryData,
     ShopkeeperOrderCustomerDetailData,
     ShopkeeperOrderDetailData,
@@ -46,7 +50,12 @@ from app.schemas.orders import (
     ShopkeeperUnfulfilledItemData,
     UNSPECIFIED_CUSTOM_UNIT,
 )
-from app.services.notifications import create_new_order_notification
+from app.services.fcm_outbox import trigger_outbox_dispatch_async
+from app.services.notifications import (
+    create_invoice_generated_notification,
+    create_new_order_notification,
+)
+from app.services.udhaar import record_invoice_debit_entry
 from app.services.rbac import (
     ActorIdentity,
     apply_store_scope,
@@ -390,6 +399,7 @@ def create_customer_order(
         db.refresh(order)
         for item in order_items:
             db.refresh(item)
+        trigger_outbox_dispatch_async()
     except AppException:
         db.rollback()
         raise
@@ -1126,13 +1136,34 @@ def calculate_shopkeeper_order_bill_summary(
     )
 
 
+def _clean_optional_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped if stripped else None
+
+
 def _build_shopkeeper_invoice_data(
     db: Session,
     *,
     store_id: uuid.UUID,
     invoice: Invoice,
     order_number: str | None,
+    store: Store | None = None,
 ) -> ShopkeeperInvoiceData:
+    resolved_store = store or db.scalar(select(Store).where(Store.id == store_id))
+    store_data = (
+        ShopkeeperInvoiceStoreData(
+            store_id=resolved_store.id,
+            name_en=resolved_store.name_en,
+            name_hi=_clean_optional_text(resolved_store.name_hi),
+            phone_number=_clean_optional_text(resolved_store.phone_number),
+            address_line=_clean_optional_text(resolved_store.address_line),
+            opening_hours=_clean_optional_text(resolved_store.opening_hours),
+        )
+        if resolved_store is not None
+        else None
+    )
     customer_detail = _build_customer_detail_for_order(
         db, store_id=store_id, customer_id=invoice.customer_id
     )
@@ -1162,6 +1193,7 @@ def _build_shopkeeper_invoice_data(
         invoice_number=invoice.invoice_number,
         invoice_source=invoice.invoice_source,  # type: ignore[arg-type]
         store_id=invoice.store_id,
+        store=store_data,
         order_id=invoice.order_id,
         order_number=order_number,
         customer=customer_detail,
@@ -1216,6 +1248,7 @@ def get_shopkeeper_order_invoice(
         store_id=store.id,
         invoice=invoice,
         order_number=order.order_number,
+        store=store,
     )
 
 
@@ -1339,7 +1372,20 @@ def generate_shopkeeper_order_invoice(
                 )
             )
         db.add_all(invoice_items)
+        db.flush()
+        record_invoice_debit_entry(
+            db,
+            store_id=store.id,
+            invoice=invoice,
+            created_by_user_id=actor.user_id,
+        )
+        create_invoice_generated_notification(
+            db,
+            store_id=store.id,
+            invoice=invoice,
+        )
         db.commit()
+        trigger_outbox_dispatch_async()
     except AppException:
         db.rollback()
         raise
@@ -1380,4 +1426,75 @@ def generate_shopkeeper_order_invoice(
         store_id=store.id,
         invoice=invoice,
         order_number=order.order_number,
+        store=store,
+    )
+
+
+def record_shopkeeper_invoice_share_attempt(
+    db: Session,
+    *,
+    actor: ActorIdentity,
+    invoice_id: uuid.UUID,
+    payload: ShopkeeperInvoiceShareLogRequest,
+) -> ShopkeeperInvoiceShareLogData:
+    """Persist a truthful Android share-sheet attempt log row in whatsapp_share_logs.
+
+    - Strictly scoped to actor.store_id (returns 404 INVOICE_NOT_FOUND outside store).
+    - Records only Android Share Sheet outcomes; never assumes WhatsApp delivery or read status.
+    - Leaves recipient_mobile NULL to avoid storing unnecessary/unverified personal data.
+    """
+    if actor.role != "SHOPKEEPER":
+        raise ForbiddenException(
+            "Shopkeeper role access is required.",
+            error_code="INSUFFICIENT_ROLE",
+        )
+
+    store, _ = get_store_scoped_shopkeeper_context(db, actor=actor)
+    invoice = db.scalar(
+        apply_store_scope(select(Invoice), Invoice, store_id=store.id).where(
+            Invoice.id == invoice_id
+        )
+    )
+    if invoice is None:
+        raise NotFoundException(
+            "Invoice was not found.",
+            error_code="INVOICE_NOT_FOUND",
+        )
+
+    share_log = WhatsappShareLog(
+        store_id=store.id,
+        invoice_id=invoice.id,
+        channel=payload.channel,
+        recipient_mobile=None,
+        shared_by_user_id=actor.user_id,
+        delivery_status=payload.share_outcome,
+    )
+    try:
+        db.add(share_log)
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        orders_logger.exception(
+            "Database failure recording invoice share log store=%s invoice_id=%s",
+            store.id,
+            invoice.id,
+        )
+        raise
+
+    db.refresh(share_log)
+    orders_logger.info(
+        "Recorded invoice share attempt store=%s invoice_id=%s channel=%s outcome=%s",
+        store.id,
+        invoice.id,
+        share_log.channel,
+        share_log.delivery_status,
+    )
+    return ShopkeeperInvoiceShareLogData(
+        share_log_id=share_log.id,
+        store_id=share_log.store_id,
+        invoice_id=share_log.invoice_id,
+        channel=share_log.channel,  # type: ignore[arg-type]
+        share_outcome=share_log.delivery_status,
+        shared_by_user_id=share_log.shared_by_user_id,
+        created_at=share_log.created_at,
     )

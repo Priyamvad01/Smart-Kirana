@@ -29,6 +29,8 @@ class CustomerProfileData(BaseModel):
     full_name: str
     mobile_number: str
     preferred_language: Literal["en", "hi"]
+    whatsapp_notifications_enabled: bool = False
+    whatsapp_consent_updated_at: datetime | None = None
     is_active: bool
     created_at: datetime
     updated_at: datetime
@@ -42,6 +44,7 @@ class CustomerProfileUpdateRequest(BaseModel):
 
     full_name: str | None = Field(default=None, min_length=2, max_length=120)
     preferred_language: Literal["en", "hi"] | None = None
+    whatsapp_notifications_enabled: bool | None = None
 
     @field_validator("full_name", mode="before")
     @classmethod
@@ -66,8 +69,17 @@ class CustomerProfileUpdateRequest(BaseModel):
             and self.preferred_language is None
         ):
             raise ValueError("preferred_language cannot be null.")
-        if self.full_name is None and self.preferred_language is None:
+        if (
+            "whatsapp_notifications_enabled" in self.model_fields_set
+            and self.whatsapp_notifications_enabled is None
+        ):
+            raise ValueError("whatsapp_notifications_enabled cannot be null.")
+        if (
+            self.full_name is None
+            and self.preferred_language is None
+            and self.whatsapp_notifications_enabled is None
+        ):
             raise ValueError(
-                "At least one permitted profile field ('full_name' or 'preferred_language') must be provided."
+                "At least one permitted profile field ('full_name', 'preferred_language', or 'whatsapp_notifications_enabled') must be provided."
             )
         return self

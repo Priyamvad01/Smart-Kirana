@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import AuthenticatedActor, get_current_user
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
+from app.core.rate_limit import require_rate_limit
 from app.schemas.auth import (
     AuthenticatedUserData,
     LoginData,
@@ -31,6 +32,7 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
     response_model=ApiResponse[LoginData],
     status_code=status.HTTP_200_OK,
     summary="Login with registered mobile number and PIN to receive JWT & refresh tokens",
+    dependencies=[Depends(require_rate_limit("auth_login", "RATE_LIMIT_LOGIN_PER_MINUTE"))],
 )
 def login_endpoint(
     payload: LoginRequest,
@@ -54,6 +56,7 @@ def login_endpoint(
     response_model=ApiResponse[RefreshTokenData],
     status_code=status.HTTP_200_OK,
     summary="Rotate refresh token and issue a fresh JWT access token",
+    dependencies=[Depends(require_rate_limit("auth_refresh", "RATE_LIMIT_REFRESH_PER_MINUTE"))],
 )
 def refresh_token_endpoint(
     payload: RefreshTokenRequest,

@@ -8,7 +8,14 @@ import re
 from typing import Annotated, Literal, Self
 from urllib.parse import urlparse
 
-from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    Field,
+    SecretStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 EnvironmentName = Literal["local", "development", "testing", "staging", "production"]
@@ -18,6 +25,7 @@ JwtAlgorithmName = Literal["HS256", "HS384", "HS512"]
 OtpDeliveryMode = Literal["mock", "live"]
 OtpPrimaryChannel = Literal["whatsapp", "sms"]
 OtpFallbackChannel = Literal["sms", "none"]
+WhatsappProviderMode = Literal["auto", "mock", "meta"]
 
 _PLACEHOLDER_SECRETS: frozenset[str] = frozenset(
     {
@@ -37,9 +45,23 @@ class ConfigurationError(RuntimeError):
     """Raised when configuration loading or validation fails without exposing secrets."""
 
 
+_BEARER_TOKEN_RE = re.compile(
+    r"(?i)\b(bearer)\s+[A-Za-z0-9._\-~+/=]{8,}"
+)
+_JWT_TOKEN_RE = re.compile(
+    r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"
+)
+_SENSITIVE_KV_RE = re.compile(
+    r"""(?i)(["']?(?:pin|pin_hash|otp|otp_code|refresh_token|access_token|password|client_secret|app_secret)["']?\s*[:=]\s*)(["']?)([^"',\s}\]]+)\2"""
+)
+
+
 def redact_sensitive_text(message: str, secrets: Iterable[str] = ()) -> str:
-    """Mask URL credentials and any explicit secret values inside log/error text."""
+    """Mask URL credentials, JWTs, Bearer tokens, sensitive fields, and explicit secrets."""
     redacted = re.sub(r"://([^:@/\s]+):([^@/\s]+)@", r"://\1:***@", message)
+    redacted = _BEARER_TOKEN_RE.sub(r"\1 ***", redacted)
+    redacted = _JWT_TOKEN_RE.sub("***JWT***", redacted)
+    redacted = _SENSITIVE_KV_RE.sub(r"\1\2***\2", redacted)
     for secret in secrets:
         if secret:
             redacted = redacted.replace(secret, "***")
@@ -83,6 +105,20 @@ class Settings(BaseSettings):
     HOST: str = "127.0.0.1"
     PORT: int = Field(default=8000, ge=1, le=65535)
     ALLOWED_ORIGINS: Annotated[list[str], NoDecode] = []
+    ENABLE_HSTS: bool = False
+
+    # --- Rate Limiting & Abuse Protection (Phase 64; in-memory single-worker store) ---
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_TRUST_PROXY_HEADERS: bool = False
+    RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, ge=1, le=3600)
+    RATE_LIMIT_LOGIN_PER_MINUTE: int = Field(default=20, ge=1, le=1000)
+    RATE_LIMIT_REFRESH_PER_MINUTE: int = Field(default=30, ge=1, le=1000)
+    RATE_LIMIT_OTP_REQUEST_PER_MINUTE: int = Field(default=10, ge=1, le=1000)
+    RATE_LIMIT_SHOPKEEPER_OTP_PER_MINUTE: int = Field(default=30, ge=1, le=1000)
+    RATE_LIMIT_REGISTER_PER_MINUTE: int = Field(default=15, ge=1, le=1000)
+    RATE_LIMIT_SEARCH_PER_MINUTE: int = Field(default=60, ge=1, le=5000)
+    RATE_LIMIT_DEVICE_TOKEN_PER_MINUTE: int = Field(default=30, ge=1, le=1000)
+    RATE_LIMIT_WEBHOOK_PER_MINUTE: int = Field(default=120, ge=1, le=10000)
 
     # --- PostgreSQL Database & Pool (SecretStr prevents accidental credential logging) ---
     DATABASE_URL: SecretStr | None = None
@@ -113,20 +149,45 @@ class Settings(BaseSettings):
     SMS_SENDER_ID: str | None = None
 
     # --- WhatsApp Business Integration Configuration (DEC-02 / Phase 49 & 63) ---
+    WHATSAPP_ENABLED: bool = True
+    WHATSAPP_PROVIDER: WhatsappProviderMode = "auto"
     WHATSAPP_CLOUD_API_ENABLED: bool = False
     WHATSAPP_BUSINESS_API_URL: str | None = None
+    WHATSAPP_BUSINESS_ACCOUNT_ID: str | None = None
     WHATSAPP_PHONE_NUMBER_ID: str | None = None
+    WHATSAPP_GRAPH_API_VERSION: str = "v21.0"
     WHATSAPP_ACCESS_TOKEN: SecretStr | None = None
     WHATSAPP_WEBHOOK_VERIFY_TOKEN: SecretStr | None = None
+    WHATSAPP_APP_SECRET: SecretStr | None = None
+    WHATSAPP_API_TIMEOUT_SECONDS: float = Field(
+        default=10.0,
+        ge=1.0,
+        le=60.0,
+        validation_alias=AliasChoices(
+            "WHATSAPP_API_TIMEOUT_SECONDS", "WHATSAPP_API_TIMEOUT"
+        ),
+    )
+    WHATSAPP_WORKER_ENABLED: bool = True
+    WHATSAPP_OUTBOX_POLL_INTERVAL_SECONDS: float = Field(default=5.0, ge=0.5, le=300.0)
+    WHATSAPP_MAX_RETRY_COUNT: int = Field(default=5, ge=1, le=20)
+    WHATSAPP_BASE_RETRY_DELAY_SECONDS: int = Field(default=30, ge=1, le=3600)
+    WHATSAPP_APPROVED_TEMPLATES: Annotated[list[str], NoDecode] = []
 
     # --- Firebase Cloud Messaging Configuration (Phase 61) ---
     FCM_ENABLED: bool = False
     FCM_PROJECT_ID: str | None = None
     FCM_CREDENTIALS_FILE: str | None = None
     FCM_CREDENTIALS_JSON: SecretStr | None = None
+    FCM_WORKER_ENABLED: bool = True
+    FCM_OUTBOX_POLL_INTERVAL_SECONDS: float = Field(default=5.0, ge=0.5, le=300.0)
+    FCM_MAX_RETRY_COUNT: int = Field(default=5, ge=1, le=20)
+    FCM_BASE_RETRY_DELAY_SECONDS: int = Field(default=30, ge=1, le=3600)
 
     # --- Razorpay Payment Gateway Configuration (Q-05 / Phase 50 & 65) ---
     RAZORPAY_ENABLED: bool = False
+    RAZORPAY_MOCK_MODE: bool = False
+    RAZORPAY_API_BASE_URL: str = "https://api.razorpay.com"
+    RAZORPAY_API_TIMEOUT_SECONDS: float = Field(default=10.0, ge=1.0, le=60.0)
     RAZORPAY_KEY_ID: str | None = None
     RAZORPAY_KEY_SECRET: SecretStr | None = None
     RAZORPAY_WEBHOOK_SECRET: SecretStr | None = None
@@ -144,6 +205,7 @@ class Settings(BaseSettings):
         "OTP_DELIVERY_MODE",
         "OTP_PRIMARY_CHANNEL",
         "OTP_FALLBACK_CHANNEL",
+        "WHATSAPP_PROVIDER",
         mode="before",
     )
     @classmethod
@@ -179,6 +241,15 @@ class Settings(BaseSettings):
             raise ValueError("API_V1_PREFIX must start with '/'.")
         return cleaned
 
+    @field_validator("WHATSAPP_GRAPH_API_VERSION")
+    @classmethod
+    def validate_whatsapp_graph_version(cls, value: str) -> str:
+        """Ensure Meta Graph API version follows 'vXX.Y' format cleanly."""
+        cleaned = value.strip()
+        if not re.fullmatch(r"v\d+\.\d+", cleaned):
+            raise ValueError("WHATSAPP_GRAPH_API_VERSION must match format 'vXX.Y' (e.g. 'v21.0').")
+        return cleaned
+
     @field_validator(
         "DATABASE_URL",
         "JWT_SECRET_KEY",
@@ -186,9 +257,11 @@ class Settings(BaseSettings):
         "SMS_PROVIDER_API_KEY",
         "SMS_SENDER_ID",
         "WHATSAPP_BUSINESS_API_URL",
+        "WHATSAPP_BUSINESS_ACCOUNT_ID",
         "WHATSAPP_PHONE_NUMBER_ID",
         "WHATSAPP_ACCESS_TOKEN",
         "WHATSAPP_WEBHOOK_VERIFY_TOKEN",
+        "WHATSAPP_APP_SECRET",
         "FCM_PROJECT_ID",
         "FCM_CREDENTIALS_FILE",
         "FCM_CREDENTIALS_JSON",
@@ -240,6 +313,26 @@ class Settings(BaseSettings):
                 )
         return items
 
+    @field_validator("WHATSAPP_APPROVED_TEMPLATES", mode="before")
+    @classmethod
+    def parse_whatsapp_approved_templates(cls, value: object) -> list[str]:
+        """Parse comma-separated or JSON array list of Meta-approved WhatsApp template names."""
+        if value is None or value == "":
+            return []
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return []
+            if stripped.startswith("["):
+                parsed = json.loads(stripped)
+                if not isinstance(parsed, list):
+                    raise ValueError("WHATSAPP_APPROVED_TEMPLATES JSON value must be an array.")
+                return [str(item).strip() for item in parsed if str(item).strip()]
+            return [item.strip() for item in stripped.split(",") if item.strip()]
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        raise ValueError("WHATSAPP_APPROVED_TEMPLATES must be a list or comma-separated string.")
+
     @model_validator(mode="after")
     def validate_environment_and_integrations(self) -> Self:
         """Enforce required production settings and enabled-integration completeness."""
@@ -250,6 +343,8 @@ class Settings(BaseSettings):
                 errors.append(
                     "RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, and RAZORPAY_WEBHOOK_SECRET are required when RAZORPAY_ENABLED is true."
                 )
+            if not self.RAZORPAY_API_BASE_URL.startswith("https://"):
+                errors.append("RAZORPAY_API_BASE_URL must start with 'https://'.")
 
         if self.FCM_ENABLED:
             if not self.FCM_PROJECT_ID or (
@@ -259,11 +354,13 @@ class Settings(BaseSettings):
                     "FCM_PROJECT_ID and either FCM_CREDENTIALS_FILE or FCM_CREDENTIALS_JSON are required when FCM_ENABLED is true."
                 )
 
-        if self.WHATSAPP_CLOUD_API_ENABLED:
+        if self.WHATSAPP_CLOUD_API_ENABLED or self.WHATSAPP_PROVIDER == "meta":
             if not self.WHATSAPP_PHONE_NUMBER_ID or not self.WHATSAPP_ACCESS_TOKEN:
                 errors.append(
                     "WHATSAPP_PHONE_NUMBER_ID and WHATSAPP_ACCESS_TOKEN are required when WHATSAPP_CLOUD_API_ENABLED is true."
                 )
+            if self.WHATSAPP_BUSINESS_API_URL and not self.WHATSAPP_BUSINESS_API_URL.startswith("https://"):
+                errors.append("WHATSAPP_BUSINESS_API_URL must start with 'https://'.")
 
         if self.OTP_PRIMARY_CHANNEL == self.OTP_FALLBACK_CHANNEL:
             errors.append("OTP_FALLBACK_CHANNEL must differ from OTP_PRIMARY_CHANNEL.")
@@ -301,6 +398,8 @@ class Settings(BaseSettings):
 
             if self.OTP_DELIVERY_MODE != "live":
                 errors.append("OTP_DELIVERY_MODE must be 'live' in production.")
+            if self.WHATSAPP_ENABLED and self.WHATSAPP_PROVIDER == "mock":
+                errors.append("WHATSAPP_PROVIDER cannot be 'mock' when WHATSAPP_ENABLED is true in production.")
             if self.OTP_PRIMARY_CHANNEL == "whatsapp":
                 if not self.WHATSAPP_PHONE_NUMBER_ID or not self.WHATSAPP_ACCESS_TOKEN:
                     errors.append(
@@ -320,10 +419,20 @@ class Settings(BaseSettings):
                 elif _is_placeholder_secret(self.SMS_PROVIDER_API_KEY.get_secret_value()):
                     errors.append("SMS_PROVIDER_API_KEY must not be a placeholder in production.")
 
+            if self.RAZORPAY_MOCK_MODE:
+                errors.append("RAZORPAY_MOCK_MODE must be false in production.")
             if self.RAZORPAY_ENABLED and self.RAZORPAY_KEY_SECRET and _is_placeholder_secret(
                 self.RAZORPAY_KEY_SECRET.get_secret_value()
             ):
                 errors.append("RAZORPAY_KEY_SECRET must not be a placeholder in production.")
+
+            if self.FCM_ENABLED:
+                if self.FCM_PROJECT_ID and _is_placeholder_secret(self.FCM_PROJECT_ID):
+                    errors.append("FCM_PROJECT_ID must not be a placeholder in production.")
+                if self.FCM_CREDENTIALS_JSON and _is_placeholder_secret(
+                    self.FCM_CREDENTIALS_JSON.get_secret_value()
+                ):
+                    errors.append("FCM_CREDENTIALS_JSON must not be a placeholder in production.")
 
         if errors:
             raise ValueError(" ".join(errors))
@@ -355,9 +464,16 @@ class Settings(BaseSettings):
             "jwt_configured": self.JWT_SECRET_KEY is not None,
             "jwt_algorithm": self.JWT_ALGORITHM,
             "otp_delivery_mode": self.OTP_DELIVERY_MODE,
+            "whatsapp_enabled": self.WHATSAPP_ENABLED,
+            "whatsapp_provider": self.WHATSAPP_PROVIDER,
             "whatsapp_cloud_api_enabled": self.WHATSAPP_CLOUD_API_ENABLED,
+            "whatsapp_graph_api_version": self.WHATSAPP_GRAPH_API_VERSION,
+            "whatsapp_webhook_configured": self.WHATSAPP_WEBHOOK_VERIFY_TOKEN is not None,
+            "whatsapp_approved_templates_count": len(self.WHATSAPP_APPROVED_TEMPLATES),
             "fcm_enabled": self.FCM_ENABLED,
             "razorpay_enabled": self.RAZORPAY_ENABLED,
+            "rate_limit_enabled": self.RATE_LIMIT_ENABLED,
+            "enable_hsts": self.ENABLE_HSTS,
         }
 
 

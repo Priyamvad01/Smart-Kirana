@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Literal
 import uuid
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.utils.phone import normalize_mobile_number
 from app.utils.security import validate_numeric_pin
@@ -13,12 +13,16 @@ from app.utils.security import validate_numeric_pin
 def _normalize_optional_device_label(value: str | None) -> str | None:
     if value is None:
         return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError("Device label contains invalid control characters.")
     cleaned = " ".join(value.strip().split())
     return cleaned if cleaned else None
 
 
 class LoginRequest(BaseModel):
     """Payload for Customer or Shopkeeper Phone + PIN login."""
+
+    model_config = ConfigDict(extra="forbid")
 
     mobile_number: str = Field(max_length=20)
     pin: str = Field(min_length=4, max_length=6)
@@ -72,6 +76,8 @@ class LoginData(BaseModel):
 class RefreshTokenRequest(BaseModel):
     """Payload to exchange a valid refresh token for rotated JWT + refresh credentials."""
 
+    model_config = ConfigDict(extra="forbid")
+
     refresh_token: str = Field(min_length=20, max_length=512)
     store_id: uuid.UUID | None = None
 
@@ -101,6 +107,8 @@ class RefreshTokenData(BaseModel):
 
 class LogoutRequest(BaseModel):
     """Optional metadata supplied when revoking the authenticated session."""
+
+    model_config = ConfigDict(extra="forbid")
 
     device_label: str | None = Field(default=None, max_length=100)
 

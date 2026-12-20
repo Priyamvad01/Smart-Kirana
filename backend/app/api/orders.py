@@ -12,6 +12,8 @@ from app.schemas.orders import (
     CustomerOrderCreatedData,
     CustomerOrderCreateRequest,
     ShopkeeperInvoiceData,
+    ShopkeeperInvoiceShareLogData,
+    ShopkeeperInvoiceShareLogRequest,
     ShopkeeperOrderBillSummaryData,
     ShopkeeperOrderDetailData,
     ShopkeeperOrderListData,
@@ -25,6 +27,7 @@ from app.services.orders import (
     get_shopkeeper_order_details,
     get_shopkeeper_order_invoice,
     list_shopkeeper_orders,
+    record_shopkeeper_invoice_share_attempt,
     review_shopkeeper_order_items,
     update_shopkeeper_order_manual_prices,
 )
@@ -33,6 +36,9 @@ from app.utils.responses import created_response, success_response
 router = APIRouter(prefix="/customer/orders", tags=["Customer Orders"])
 shopkeeper_orders_router = APIRouter(
     prefix="/shopkeeper/orders", tags=["Shopkeeper Orders"]
+)
+shopkeeper_invoices_router = APIRouter(
+    prefix="/shopkeeper/invoices", tags=["Shopkeeper Invoices"]
 )
 
 
@@ -230,4 +236,29 @@ def get_shopkeeper_order_invoice_endpoint(
     return success_response(
         data=data,
         message="Order invoice retrieved successfully.",
+    )
+
+
+@shopkeeper_invoices_router.post(
+    "/{invoice_id}/share-logs",
+    response_model=ApiResponse[ShopkeeperInvoiceShareLogData],
+    status_code=status.HTTP_201_CREATED,
+    summary="Record a truthful Android share-sheet attempt log for a store-scoped invoice",
+)
+def create_shopkeeper_invoice_share_log_endpoint(
+    invoice_id: uuid.UUID,
+    payload: ShopkeeperInvoiceShareLogRequest,
+    actor: AuthenticatedActor = Depends(require_shopkeeper),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Persist an Android Share Sheet attempt record strictly within actor.store_id."""
+    data = record_shopkeeper_invoice_share_attempt(
+        db,
+        actor=actor,
+        invoice_id=invoice_id,
+        payload=payload,
+    )
+    return created_response(
+        data=data,
+        message="Invoice share attempt logged successfully.",
     )
