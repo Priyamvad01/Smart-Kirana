@@ -614,6 +614,254 @@ Implemented atomic, duplicate-safe immutable invoice generation and snapshot ret
 
 ---
 
+## Invoice Sharing & Store Context Logging (Phase 49)
+
+Implemented store receipt context on immutable invoice responses and truthful Android share-attempt audit logging on existing `whatsapp_share_logs` with zero database migrations (`app/schemas/orders.py`, `app/services/orders.py`, `app/api/orders.py`, `app/api/router.py`):
+
+1. **Store Context on `ShopkeeperInvoiceData`:** Added optional `store: ShopkeeperInvoiceStoreData` (`store_id`, `name_en`, `name_hi`, `phone_number`, `address_line`, `opening_hours`) populated from the authenticated `Store` record inside `_build_shopkeeper_invoice_data` for on-device PDF receipt generation (`expo-print`), without modifying `original_total`, `InvoiceItem` snapshots, or financial immutability.
+2. **Share Attempt Audit Endpoint (`POST /api/v1/shopkeeper/invoices/{invoice_id}/share-logs`, `201 Created`):**
+   - Mounted via `shopkeeper_invoices_router` (`/shopkeeper/invoices`) requiring `require_shopkeeper` and strict `actor.store_id` isolation (`401` unauthenticated, `403` customer role, uniform `404 INVOICE_NOT_FOUND` for missing or cross-store invoices).
+   - Accepts strictly `channel: "ANDROID_SHARE"` and truthful share-sheet outcomes (`"SHARE_SHEET_OPENED"`, `"CANCELLED"`, `"UNAVAILABLE"`, `"SHARE_FAILED"`), rejecting assumed WhatsApp delivery claims (`"DELIVERED"`, `"READ"`, `"SENT"`), `"CLOUD_API"`, or extra fields (`422`).
+   - Leaves `WhatsappShareLog.recipient_mobile = None` to avoid persisting unnecessary/unverified personal data from Android Share Sheet choices, and never touches `invoices`, `invoice_items`, `payments`, or `udhaar_ledger_entries`.
+3. **Verification (`backend/tests/test_shopkeeper_invoice_share.py`):** Verified `ShopkeeperInvoiceData.store` parity, persistence of all 4 truthful `ANDROID_SHARE` outcomes with `recipient_mobile = None`, `422` rejection of `DELIVERED`/`READ`/`SENT`/`CLOUD_API`/extra fields, `401`/`403`/`404` isolation, and zero side effects on invoices/payments/Udhaar (`126 passed` across the complete backend suite).
+
+---
+
+## Customer Payment Interface Read-Only APIs (Phase 50)
+
+Implemented minimum read-only customer invoice and payment-interface endpoints with zero database migrations (`app/schemas/customer_payments.py`, `app/services/customer_payments.py`, `app/api/customer_payments.py`, mounted via `app/api/router.py`):
+
+1. **Endpoints (`require_customer`, strict JWT `actor.store_id` & `actor.customer_id` ownership):**
+   - `GET /api/v1/customer/invoices?page=1&page_size=20` (`200 OK`, `CustomerInvoiceListData`): Lists newest-first issued invoices strictly belonging to the authenticated non-walkin customer in their active store, computing authoritative `Decimal` `original_total`, `net_payable_total`, verified `paid_amount`, `outstanding_amount`, `payment_summary_reliable=True`, and `payment_status` (`UNPAID` | `PARTIALLY_PAID` | `PAID`).
+   - `GET /api/v1/customer/invoices/{invoice_id}/payment-interface` (`200 OK`, `CustomerInvoicePaymentInterfaceData`): Returns authoritative invoice, store contact info, billed items (without `internal_reference_price`), verified paid & pending verification totals, outstanding balance, `allows_full_payment` / `allows_partial_payment` flags, and `available_payment_methods` derived strictly from DB + `Settings` (`CASH` when outstanding > 0, `UPI` only when `store.upi_id` is configured, `RAZORPAY` only when `RAZORPAY_ENABLED` + credentials are configured with `is_online_execution_ready=False` and zero leaked secrets). Exposes truthful `unavailable_payment_methods` reasons without inventing QR codes, UPI handles, or transaction IDs, returns `404 INVOICE_NOT_FOUND` for missing/cross-customer/cross-store/walk-in invoices, and creates zero `Payment` or `UdhaarLedgerEntry` rows.
+2. **Verification (`backend/tests/test_customer_payment_interface.py`):** Verified UNPAID/PARTIALLY_PAID/PAID Decimal balance math across `InvoiceAdjustment` and `VERIFIED` vs. `PENDING` payments, backend-configured method visibility, `401`/`403`/`404` ownership & cross-store isolation, secret non-leakage, and zero ledger/invoice mutations (`128 passed` across the complete backend suite).
+
+---
+
+## Cash & Direct UPI Payment Recording (Phase 51)
+
+Implemented store-isolated Cash recording, Customer Direct Store UPI submission (`PENDING`), and Shopkeeper independent UPI verification (`VERIFIED` / `REJECTED`) using the existing `payments` table and PostgreSQL row locking with zero database migrations (`app/schemas/{customer_payments,shopkeeper_payments}.py`, `app/services/{customer_payments,shopkeeper_payments}.py`, `app/api/{customer_payments,shopkeeper_payments,router}.py`):
+
+1. **Shopkeeper Endpoints (`require_shopkeeper`, strict `actor.store_id` scoping):**
+   - `GET /api/v1/shopkeeper/invoices/{invoice_id}/payments` (`200 OK`, `ShopkeeperInvoicePaymentsSummaryData`): Computes authoritative `Decimal` `original_total`, `net_payable_total`, verified `paid_amount`, `pending_payment_amount`, `outstanding_amount`, `payment_status`, and chronological `payments` records (`404 INVOICE_NOT_FOUND` across stores).
+   - `POST /api/v1/shopkeeper/invoices/{invoice_id}/payments/cash` (`201 Created`, or `200 OK` on idempotent replay): Acquires `SELECT ... FOR UPDATE` on `Invoice`, enforces `amount > 0` and `amount <= outstanding_amount`, optionally accepts `Idempotency-Key` (`409` on mismatched replay), inserts `Payment(payment_mode='CASH', verification_status='VERIFIED')`, preserves the immutable `Invoice`, and returns the updated summary.
+   - `POST /api/v1/shopkeeper/payments/{payment_id}/verify-upi` (`200 OK`, `ShopkeeperVerifyUpiPaymentData`): Locks both `Payment` (`payment_mode='UPI'`, `verification_status='PENDING'`) and `Invoice` (`FOR UPDATE`), verifies store-scoped UTR uniqueness and UTR match as well as `amount <= outstanding_amount` before transitioning to `VERIFIED` (or `REJECTED`), so unverified UPI claims never reduce outstanding balances prematurely.
+2. **Customer Endpoint (`require_customer`, strict `actor.store_id` & `actor.customer_id` ownership):**
+   - `POST /api/v1/customer/invoices/{invoice_id}/payments/upi-intent` (`201 Created`, or `200 OK` on idempotent replay): Locks `Invoice`, verifies `store.upi_id` is configured, validates `amount` against outstanding balance and optional UTR format/store-scoped uniqueness, enforces `Idempotency-Key`, and creates strictly `Payment(payment_mode='UPI', verification_status='PENDING')` without reducing balances.
+3. **Verification (`backend/tests/test_cash_upi_payments.py`):** Verified atomic rollback on commit failures, 2-thread `Barrier(2)` concurrent Cash overpayment rejection, store-scoped UTR uniqueness and mismatch guards, `Idempotency-Key` replay/`409` conflict handling, `401`/`403`/`404` isolation, and zero `UdhaarLedgerEntry` side effects (`130 passed` across the complete backend suite).
+
+---
+
+## Full & Partial Payment System (Phase 52)
+
+Extended the Phase 50–51 payment modules with zero database schema migrations to support unlimited full and partial payments per invoice, authoritative adjustment-aware balances, and `PENDING_VERIFICATION` state rules (`app/schemas/customer_payments.py`, `app/services/{customer_payments,shopkeeper_payments}.py`, `app/api/shopkeeper_payments.py`, `PHASE_02_ARCHITECTURE.md`):
+
+1. **Authoritative Calculation & Status Transitions (`compute_invoice_financials`):**
+   - Computes `Net Payable Amount = max(0.00, Original Total + Sum(DEBIT) - Sum(CREDIT))` and `Verified Outstanding = max(0.00, Net Payable Amount - Sum(VERIFIED Payments))` strictly in `Decimal(0.01)` arithmetic.
+   - Invoice status derivation keeps per-transaction `Payment.verification_status` separate and never overwrites verified partial progress: `PAID` (`outstanding == 0.00`), `PARTIALLY_PAID` (`paid > 0.00` and `outstanding > 0.00`, even if `PENDING` UPI claims coexist), `PENDING_VERIFICATION` (`paid == 0.00`, `outstanding > 0.00`, and `pending > 0.00`), and `UNPAID` (`paid == 0.00` and `pending == 0.00`).
+2. **Extended Endpoints & Idempotent Verification:**
+   - `GET /api/v1/customer/invoices`: Added `pending_payment_amount` alongside `payment_status` (`UNPAID | PARTIALLY_PAID | PAID | PENDING_VERIFICATION`) on `CustomerInvoiceSummaryItemData`.
+   - `POST /api/v1/shopkeeper/payments/{payment_id}/verify-upi`: Accepts optional `Idempotency-Key` header validation alongside row-locked (`SELECT ... FOR UPDATE`) deterministic replay/conflict transitions across `VERIFIED` and `REJECTED` decisions without duplicating rows or reducing `Invoice.original_total`.
+3. **Verification (`backend/tests/test_full_partial_payments.py`):** Verified all 20 required full/partial/multi-installment, adjustment math, status transition, precision/overpayment, concurrency race, idempotency, RBAC/isolation, rollback, and chronological history scenarios (`133 passed` across the complete backend suite).
+
+---
+
+## Automatic Remaining Balance Calculation & Adjustments (Phase 53)
+
+Unified invoice financial math into `InvoiceFinancialSnapshot` (`compute_invoice_financials`) and added store-isolated post-invoice Credit/Debit Adjustment Notes using existing `invoice_adjustments`, `invoice_adjustment_audit_logs`, and PostgreSQL sequence `seq_adjustment_number` with zero schema migrations (`app/schemas/{customer_payments,shopkeeper_payments}.py`, `app/services/{customer_payments,shopkeeper_payments}.py`, `app/api/shopkeeper_payments.py`):
+
+1. **Authoritative Formula & Excess Handling (`compute_invoice_financials`):**
+   - Computes `Net Payable Amount = max(0.00, Original Invoice Total + Debit Adjustments - Credit Adjustments)` and `Verified Outstanding = Net Payable Amount - Verified Paid Amount` in `Decimal(0.01)` arithmetic.
+   - Never reports negative balances: if a `CREDIT` adjustment reduces `Net Payable Amount` below existing `Verified Paid Amount`, sets `outstanding_amount = 0.00`, exposes `excess_paid_amount` + `has_excess_payment = True`, preserves all original `Payment` rows without fabricating refunds/wallets, and assigns status `EXCESS_PAID` instead of falsely marking `PAID`.
+2. **Shopkeeper Adjustment Endpoint (`POST /api/v1/shopkeeper/invoices/{invoice_id}/adjustments`):**
+   - Requires `require_shopkeeper`, acquires `SELECT ... FOR UPDATE` on `Invoice`, rejects cancelled orders (`409 ORDER_CANCELLED`) and credits pushing net payable `< 0.00` (`422 CREDIT_EXCEEDS_NET_PAYABLE`), assigns `ADJ-XXXXXX` via `nextval('seq_adjustment_number')`, writes `InvoiceAdjustment` + `InvoiceAdjustmentAuditLog` atomically, enforces `Idempotency-Key` via JSONB `metadata_json` (`200` replay / `409` conflict), and leaves `udhaar_ledger_entries` (`Phase 54`) untouched.
+3. **Extended Customer & Shopkeeper Responses:** Both customer (`/customer/invoices*`) and shopkeeper (`/shopkeeper/invoices/*/payments*`) endpoints expose `debit_adjustment_total`, `credit_adjustment_total`, `excess_paid_amount`, `has_excess_payment`, and chronological `adjustments`.
+4. **Verification (`backend/tests/test_automatic_remaining_balance.py`):** Verified all 20 required calculation, adjustment, excess credit, concurrency race, idempotency, RBAC/isolation, rollback, status transition, and Decimal scenarios (`136 passed` across the complete backend suite).
+
+---
+
+## Customer-Wise Udhaar Ledger (Phase 54)
+
+Activated append-only customer-wise Udhaar ledger posting and query APIs reusing `udhaar_ledger_entries`, PostgreSQL immutability/walk-in triggers, and `UNIQUE (reference_type, reference_id, entry_type)` with zero schema migrations (`app/schemas/udhaar.py`, `app/services/udhaar.py`, `app/api/{customer_udhaar,shopkeeper_udhaar,router}.py`):
+
+1. **In-Transaction Append-Only Posting (`orders.py`, `shopkeeper_payments.py`, `udhaar.py`):**
+   - `record_invoice_debit_entry`: Posts `INVOICE_DEBIT` inside `generate_shopkeeper_order_invoice` before commit for registered positive invoices (skips `original_total == 0.00` and walk-in invoices).
+   - `record_payment_credit_entry`: Posts `PAYMENT_CREDIT` on verified Cash payments and `VERIFIED` UPI verifications (`PENDING` and `REJECTED` UPI claims post zero ledger rows).
+   - `record_adjustment_ledger_entry`: Posts `ADJUSTMENT_CREDIT` / `ADJUSTMENT_DEBIT` inside `create_shopkeeper_invoice_adjustment` for registered customers while keeping walk-in adjustments excluded (`trg_udhaar_ledger_entries_reject_generic_walkin`).
+2. **Customer & Shopkeeper Endpoints:**
+   - **Customer (`require_customer`):** `GET /api/v1/customer/udhaar`, `GET /api/v1/customer/udhaar/entries` (paginated), and `GET /api/v1/customer/udhaar/invoices` (paginated invoice-wise breakdown with `ledger_reconciled` verification and `total_excess_credit` separated from non-negative Udhaar).
+   - **Shopkeeper (`require_shopkeeper`):** `GET /api/v1/shopkeeper/udhaar` (`search`, `only_outstanding`, paginated registered customer list), `GET /api/v1/shopkeeper/udhaar/customers/{customer_id}`, `GET /api/v1/shopkeeper/udhaar/customers/{customer_id}/entries`, and `GET /api/v1/shopkeeper/udhaar/customers/{customer_id}/invoices` (`404` on walk-in or cross-store IDs).
+3. **Verification (`backend/tests/test_udhaar_ledger.py`):** Verified end-to-end posting, `PENDING`/`REJECTED` UPI exclusion, zero-rupee and walk-in exclusion, DB append-only immutability triggers, commit rollback atomicity, `Barrier(2)` concurrent payment + adjustment reconciliation, pagination, and `401`/`403`/`404` isolation (`139 passed` across the complete backend suite).
+
+---
+
+## Payment History & Outstanding Balance (Phase 55)
+
+Implemented comprehensive paginated & filtered payment history and authoritative outstanding balance summaries with zero database migrations (`app/schemas/payment_history.py`, `app/services/{customer_payments,udhaar,payment_history}.py`, `app/api/{customer_payments,shopkeeper_payments,shopkeeper_udhaar,router}.py`):
+
+1. **Shared Batched Financial Engine (`customer_payments.py`):** Extracted `derive_invoice_financial_snapshot` and `compute_batch_invoice_financials` (2 batched SQL queries, zero N+1) used by both Udhaar and Payment History summaries so every calculation reconciles 1:1 with Phase 53 `compute_invoice_financials` (`Decimal(0.01)` arithmetic).
+2. **Customer & Shopkeeper Endpoints:**
+   - **Customer (`require_customer`):** `GET /api/v1/customer/payments/history`, `GET /api/v1/customer/invoices/{invoice_id}/payments/history`, and `GET /api/v1/customer/outstanding-summary` (shows verified Cash/UPI totals, pending UPI claims, rejected/failed claims, Debit/Credit adjustment totals, excess credit, latest payment/activity timestamps, masked UPI refs `****XXXX`, `outstanding_after_payment` strictly on `VERIFIED` rows, and `ledger_reconciled`).
+   - **Shopkeeper (`require_shopkeeper`):** `GET /api/v1/shopkeeper/payments/history` (store-wide including anonymous Walk-in Cash with `customer_mobile = None`), `GET /api/v1/shopkeeper/invoices/{invoice_id}/payments/history`, `GET /api/v1/shopkeeper/customers/{customer_id}/payments/history` (`404` on walk-in/foreign IDs), `GET /api/v1/shopkeeper/outstanding-summary` (separating `walkin_verified_cash_payments` from registered Udhaar + `date_range_verified_collections`), `GET /api/v1/shopkeeper/outstanding-invoices`, and extended `status_filter` (`ALL|OUTSTANDING|FULLY_PAID|PENDING_UPI`) on `GET /api/v1/shopkeeper/udhaar`.
+   - **Filters & Pagination:** `date_from`, `date_to`, `payment_mode`, `verification_status`, `invoice_number`, `search` (customer name/mobile/invoice), `min_amount`, `max_amount` (with strict `422` range/format validation), SQL aggregate summary, and deterministic `created_at DESC, id DESC` pagination.
+3. **Verification (`backend/tests/test_payment_history.py`):** Verified all 22 payment history, summary, filter, date/amount validation, walk-in privacy, ledger reconciliation, and cross-store/cross-customer isolation scenarios (`141 passed` in `117.65s`, `0` warnings across the complete backend suite).
+
+---
+
+## Walk-in POS — Existing Customer Lookup (Phase 57)
+
+Implemented store-isolated read-only customer lookup endpoints for Walk-in Billing Existing Customer Selection with zero database migrations (`app/schemas/shopkeeper_customers.py`, `app/services/shopkeeper_customers.py`, `app/api/shopkeeper_customers.py`, mounted in `app/api/router.py`):
+
+1. **Shopkeeper Customer Search (`GET /api/v1/shopkeeper/customers`):** Requires `require_shopkeeper` (`401`/`403` RBAC), enforces `store_id` isolation (`get_store_scoped_shopkeeper_context`), validates and normalizes mobile-number queries (`+91`, `0`-prefixed, spaced/hyphenated, or partial digits) and English/Hindi customer-name queries (`INVALID_SEARCH_QUERY` `400` on invalid input), filters active registered customers only (`is_walkin_cash_generic = false`, `is_active = true`), paginates safely (`page`, `page_size` `1..50`), and attaches live `total_outstanding_udhaar` / `outstanding_invoice_count` in batches via `compute_batch_invoice_financials` (zero N+1, zero sensitive auth fields, `mobile_number_masked` included).
+2. **Shopkeeper Customer Lookup (`GET /api/v1/shopkeeper/customers/{customer_id}`):** Returns store-scoped active registered customer details and returns uniform `404 CUSTOMER_NOT_FOUND` for generic walk-in accounts, inactive customers, or other stores' customers without cross-store leakage.
+3. **Verification (`backend/tests/test_shopkeeper_customer_selection.py`):** Verified normalization, Udhaar balances, walk-in/inactive exclusion, search validation, RBAC, store isolation, and zero premature DB writes (`142 passed in 143.68s`, `0` warnings across the complete backend suite).
+
+---
+
+## Walk-in POS — New Customer Registration During Billing (Phase 58)
+
+Extended `app/api/shopkeeper_customers.py`, `app/services/shopkeeper_customers.py`, and `app/schemas/shopkeeper_customers.py` (reusing Phase 13 `dispatch_customer_registration_otp` and `register_customer_with_otp` in `app/services/customer_registration.py` with zero DB migrations) for shopkeeper-authorized customer onboarding during walk-in billing:
+
+1. **Shopkeeper OTP Request (`POST /api/v1/shopkeeper/customers/register/request-otp`):** Requires `require_shopkeeper` and enforces `store_id` isolation (`403 CROSS_STORE_ACCESS_FORBIDDEN` cross-store), blocks already-registered mobile numbers (`409 CONFLICT` without overwriting existing customer details), enforces per-window OTP dispatch rate limiting (`429 OTP_RATE_LIMIT_EXCEEDED`), dispatches via Q-01 WhatsApp primary / SMS fallback / MOCK channel, and limits `dev_mock_otp` strictly to `ENVIRONMENT=local` + `mock` mode (never logged, `None` in `testing`/`production`).
+2. **Shopkeeper Customer Registration (`POST /api/v1/shopkeeper/customers/register`):** Validates name, normalized mobile, 6-digit OTP, 4–6 digit numeric PIN + matching `confirm_pin`, and `preferred_language` (`en`/`hi`); enforces existing OTP expiry (`OTP_EXPIRED`) & attempt limits (`INVALID_OTP` / `OTP_MAX_ATTEMPTS_EXCEEDED`); hashes PIN with OpenSSL scrypt; atomically creates `User` + `Customer` (or links OTP-verified unlinked POS customer without touching generic Walk-in Cash Customer); creates zero invoices, payments, or Udhaar entries; and returns safe `ShopkeeperCustomerRegistrationData` for immediate POS selection.
+3. **Verification (`backend/tests/test_shopkeeper_customer_registration.py`):** Verified validation, Q-01 OTP dispatch, attempt/expiry limits, rate limiting, duplicate rejection, PIN hashing, store isolation, RBAC, zero financial writes, and Phase 13/57 regressions (`143 passed in 145.92s`, `0` warnings across the complete backend suite).
+
+---
+
+## Walk-in POS — Quick Product Lookup Hardening (Phase 59)
+
+Reused existing `GET /api/v1/shopkeeper/products` (`include_inactive=false`, `category_id`, bilingual EN/HI `search`, `page`/`page_size`) in `app/api/catalog.py` with zero schema changes or new routes, adding `_escape_like` (`escape="\\"`) SQL LIKE wildcard escaping in `app/services/catalog.py` and a literal `%` search assertion in `tests/test_shopkeeper_catalog.py` (`143 passed in 153.00s`, `0` warnings).
+
+---
+
+## Walk-in POS — Invoice & Payment Processing (Phase 60)
+
+Implemented shopkeeper-only walk-in POS invoice generation and payment processing with zero database migrations across `app/schemas/walkin_pos.py`, `app/services/walkin_pos.py`, `app/api/shopkeeper_walkin.py`, `app/api/router.py`, and `app/services/shopkeeper_payments.py`:
+
+1. **Walk-in Invoice Generation (`POST /api/v1/shopkeeper/walkin/invoices` & `GET /api/v1/shopkeeper/walkin/invoices/{invoice_id}`):** Requires `require_shopkeeper` and enforces strict `store_id` isolation (`401`/`403`/`404`). Validates catalog products (`is_active = true`, never reading `internal_reference_price`) alongside ad-hoc walk-in items (`WALKIN_ADHOC`), computes authoritative `original_total` strictly by summing manually entered `Decimal(0.01)` `line_amount` values, assigns sequential store `INV-XXXXXX` numbers via PostgreSQL `seq_invoice_number`, supports thread-safe `Idempotency-Key` replay (`200` on replay, `409` on payload mismatch), and lazily provisions/reuses the store's Generic Walk-in Cash Customer for `ANONYMOUS_WALKIN` bills. Enforces 100% immediate Cash only for anonymous bills (`WALKIN_FULL_CASH_REQUIRED` / `WALKIN_UPI_NOT_ALLOWED`, zero `udhaar_ledger_entries`), while registered customer bills support full/partial Cash, `PENDING` Direct UPI claim, or unpaid Udhaar with atomic `INVOICE_DEBIT` and `PAYMENT_CREDIT` posting.
+2. **Counter Direct UPI Claim & Cash Guards (`POST /api/v1/shopkeeper/invoices/{invoice_id}/payments/upi-claim` & `shopkeeper_payments.py`):** Allows shopkeepers to initiate `PENDING` Direct UPI claims on open registered invoices (requiring `store.upi_id` configured and blocking generic walk-in bills), reuses Phase 51 `POST /api/v1/shopkeeper/payments/{payment_id}/verify-upi` to mark claims `VERIFIED` or `REJECTED`, and blocks partial Cash payments on generic walk-in invoices.
+3. **Verification (`backend/tests/test_walkin_pos_billing.py`):** Verified anonymous 100% Cash rules, manual Decimal totaling ignoring reference prices, registered partial Cash/UPI claim/verification/rejection/Udhaar posting, idempotency replay & conflict checks, `Barrier(2)` concurrent sequential invoice numbering, and cross-store/cross-role isolation (`146 passed in 289.12s`, `0` warnings across the complete backend suite).
+
+---
+
+## Firebase Cloud Messaging (FCM) Integration (Phase 61)
+
+Integrated direct Android push notifications via FCM HTTP v1 and the existing Domain 6 transactional outbox tables (`fcm_device_tokens`, `notifications`, `notification_outbox` — zero migrations) across `app/schemas/fcm.py`, `app/services/{fcm_tokens,fcm_sender,fcm_outbox,notifications}.py`, `app/api/{notifications,router}.py`, and `app/main.py` (see [FIREBASE_SETUP.md](../FIREBASE_SETUP.md)):
+
+1. **Device Token Registry (`POST /api/v1/notifications/device-tokens`, `POST .../unregister`, `DELETE ...`):** Authenticated Customer and Shopkeeper endpoints deriving `user_id` & `store_id` from JWT, supporting multi-device accounts and token rotation (`previous_fcm_token`), blocking cross-user hijacking (`409`) and cross-user/cross-store deletion (`403`/`404`), and masking raw tokens in responses and logs (`mask_fcm_token`).
+2. **Pure-Python FCM HTTP v1 Sender & Mock Mode (`app/services/fcm_sender.py`):** Uses `rsa==4.9.1` + `pyasn1==0.6.5` + `httpx2` (Windows Smart App Control safe, avoiding `httpx` conflicts) for official Google OAuth2 RS256 FCM HTTP v1 delivery when `FCM_ENABLED=true`, and uses an explicit local Mock provider (`delivery_mode="mock"`) when `FCM_ENABLED=false` without falsely reporting real push delivery.
+3. **Transactional Events & Outbox Worker (`app/services/fcm_outbox.py`):** Dispatches queued `NEW_ORDER` (`orders.py`), `INVOICE_GENERATED` (`orders.py`, `walkin_pos.py`), and `PAYMENT_RECORDED` (`shopkeeper_payments.py`, `walkin_pos.py` — strictly on `VERIFIED` payments and excluding generic Walk-in Cash Customer) notifications outside DB transactions via `FOR UPDATE SKIP LOCKED`, FastAPI `lifespan` worker polling, bounded exponential backoff retries, and automatic `INVALID_TOKEN` deactivation.
+4. **Verification (`backend/tests/test_fcm_notifications.py`):** Verified token lifecycle, isolation, mock/misconfigured/live OAuth2 HTTP v1 message building, retry/backoff, `INVALID_TOKEN` deactivation, duplicate prevention, and event targeting (`149 passed in 227.68s`, `0` warnings across the complete backend suite).
+
+---
+
+## In-App Notification Center & Unread Count (Phase 62)
+
+Extended the existing `notifications` table, Phase 39/41/61 schemas, and notification services with zero database migrations (`app/schemas/notifications.py`, `app/services/notifications.py`, `app/api/{notifications,router}.py`):
+
+1. **Unified Actor & Role Endpoints (`app/api/notifications.py`):** Added `GET /api/v1/shopkeeper/notifications/unread-count`, `read_status` (`ALL|UNREAD|READ`) filtering across list APIs, customer notification center endpoints (`GET /api/v1/customer/notifications`, `GET /api/v1/customer/notifications/unread-count`, `POST /api/v1/customer/notifications/{notification_id}/read`, `POST /api/v1/customer/notifications/read-all`), and unified role-aware actor routes (`GET /api/v1/notifications`, `GET /api/v1/notifications/unread-count`, `POST /api/v1/notifications/{notification_id}/read`, `POST /api/v1/notifications/read-all`) mounted safely alongside existing device-token routes.
+2. **Store/User Isolation & Reference Batching (`app/services/notifications.py`):** Enforces JWT `store_id` and `recipient_user_id` isolation across `CUSTOMER` (`INVOICE_GENERATED`, `PAYMENT_RECORDED`) and `SHOPKEEPER` (`NEW_ORDER`) notifications, batch-loads optional `order_id`, `invoice_id`, and `invoice_number` metadata without N+1 queries, preserves original `read_at` under `SELECT ... FOR UPDATE` on idempotent mark-read calls (syncing `orders.is_read` for `NEW_ORDER`), and returns `404 NOTIFICATION_NOT_FOUND` on cross-user/cross-store IDs.
+3. **Verification (`backend/tests/test_notification_center.py`):** Verified Customer & Shopkeeper feeds, `ALL`/`UNREAD`/`READ` filters, unread counts, pagination, idempotent single/bulk read marking, `Order.is_read` sync, and `401`/`403`/`404` isolation (`150 passed in 191.17s` across the complete backend suite).
+
+---
+
+## WhatsApp Business Cloud API Notifications (Phase 63)
+
+Integrated automated template-based WhatsApp Business Cloud API notifications alongside Phase 61 FCM push & Phase 62 In-App Notification Centers without disturbing Phase 49 Android Share Sheet sharing (`alembic/versions/a94c2f3e8d10_add_whatsapp_consent_and_deliveries.py`, `app/models/{store_auth,notification}.py`, `app/services/{whatsapp_templates,whatsapp_sender,whatsapp_outbox,notifications,fcm_outbox,customer_profile,shopkeeper_profile}.py`, `app/api/{whatsapp_webhooks,router}.py`, `app/main.py`; see [WHATSAPP_SETUP.md](../WHATSAPP_SETUP.md)):
+
+1. **Opt-In Consent & Delivery Tracking (`a94c2f3e8d10`):** Added explicit opt-in consent fields `users.whatsapp_notifications_enabled` (`false` default) and `users.whatsapp_consent_updated_at` (managed via `GET`/`PATCH /api/v1/customer/profile` and `/api/v1/shopkeeper/profile`), plus `whatsapp_notification_deliveries` (`notification_id` unique constraint preventing duplicate sends, `provider_message_id` `wamid.*` index, delivery states `PENDING|PROCESSING|ACCEPTED|DELIVERED|READ|FAILED_RETRYABLE|FAILED_PERMANENT|SKIPPED`, retry counters, error categories, and safe metadata without storing tokens or duplicating `Notification` rows).
+2. **Templates, Official Meta Cloud API & Mock Provider (`whatsapp_templates.py`, `whatsapp_sender.py`):** Supports EN/HI utility templates (`smart_kirana_new_order_v1`, `smart_kirana_invoice_ready_v1`, `smart_kirana_payment_confirmed_v1`) mapped cleanly to `NEW_ORDER`, `INVOICE_GENERATED`, and verified `PAYMENT_RECORDED` (excluding pending/rejected UPI and anonymous walk-in bills), selects `MockWhatsappSender` (`wamid.mock.*`, clearly flagged `simulated_only=true`) or `MetaWhatsappCloudApiSender` (`httpx2`), requires explicit approval in `WHATSAPP_APPROVED_TEMPLATES` before live Meta sends, and masks all tokens & mobile numbers in logs.
+3. **Async Retry Worker & Signed Webhooks (`whatsapp_outbox.py`, `whatsapp_webhooks.py`):** Dispatches eligible opted-in deliveries post-commit via `SKIP LOCKED` + bounded exponential backoff / `Retry-After` handling, exposes Meta `GET /api/v1/webhooks/whatsapp` challenge verification and `X-Hub-Signature-256` HMAC-verified `POST /api/v1/webhooks/whatsapp` idempotent status updates (`ACCEPTED`->`DELIVERED`->`READ` / `FAILED_PERMANENT`), and leaves financial/order/Udhaar tables untouched.
+4. **Verification (`backend/tests/test_whatsapp_notifications.py`):** Verified mock/live provider selection, template approval gating, bilingual EN/HI parameterization, consent opt-in/opt-out & `SKIPPED` isolation, pending UPI & walk-in exclusion, transient retry/backoff, permanent errors, duplicate prevention, challenge + HMAC webhook idempotency, token/phone masking, and Alembic `upgrade`/`downgrade`/`re-upgrade` (`155 passed in 171.69s` across the complete backend suite). Live Meta delivery remains pending Meta Business verification & template approval.
+
+---
+
+## API Security & Data Validation (Phase 64)
+
+Strengthened backend security, abuse protection, HTTP defenses, and input validation with zero database schema changes or financial-logic changes (`app/core/{rate_limit,middleware,config}.py`, `app/main.py`, `app/schemas/{auth,customer_registration,shopkeeper_registration}.py`, `app/api/{auth,customers,shopkeepers,shopkeeper_customers,notifications,whatsapp_webhooks}.py`, `.env.example`):
+
+1. **Mass-Assignment & Input Validation (`extra="forbid"`):** Added `ConfigDict(extra="forbid")` and control-character rejection across Phase 13–16 request schemas (`LoginRequest`, `RefreshTokenRequest`, `LogoutRequest`, `CustomerRegistrationOtpRequest`, `CustomerRegistrationRequest`, `ShopkeeperRegistrationOtpRequest`, `ShopkeeperRegistrationRequest`) so injected privileged fields (`role`, `is_active`, `pin_hash`, `user_id`) fail strictly with `422 VALIDATION_ERROR` while preserving bilingual/Hindi names. Verified all SQLAlchemy `text()` calls are static sequences/`SELECT 1` and all `ilike` searches escape wildcards (`escape="\\"`).
+2. **Sliding-Window Rate Limiting (`app/core/rate_limit.py`):** Added per-app-instance thread-safe `InMemoryRateLimiter` (`RATE_LIMIT_ENABLED`, `RATE_LIMIT_TRUST_PROXY_HEADERS=false` default, `RATE_LIMIT_WINDOW_SECONDS=60`, `RATE_LIMIT_LOGIN_PER_MINUTE=20`, `RATE_LIMIT_REFRESH_PER_MINUTE=30`, `RATE_LIMIT_OTP_REQUEST_PER_MINUTE=10`, `RATE_LIMIT_SHOPKEEPER_OTP_PER_MINUTE=30`, `RATE_LIMIT_REGISTER_PER_MINUTE=15`, `RATE_LIMIT_SEARCH_PER_MINUTE=60`, `RATE_LIMIT_DEVICE_TOKEN_PER_MINUTE=30`, `RATE_LIMIT_WEBHOOK_PER_MINUTE=120`) returning `429 RATE_LIMITED` + `Retry-After` on login, refresh, OTP/registration, customer search, FCM device-token registration, and WhatsApp webhook POST. *Note: in-memory state protects a single worker process; multi-instance production requires a shared distributed limiter (e.g. Redis) or edge throttling.*
+3. **CORS, Security Headers & Secret Redaction (`middleware.py`, `main.py`, `config.py`):** Restricted `CORSMiddleware` to explicit methods/headers and disables `allow_credentials` if `"*"` is configured in non-prod; added `SecurityHeadersMiddleware` (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cache-Control: no-store`/`Pragma: no-cache` on sensitive API paths, and production-only `ENABLE_HSTS`); expanded `redact_sensitive_text` to scrub `Bearer` headers, 3-segment JWTs, and sensitive JSON/KV fields (`pin`, `otp_code`, `refresh_token`, `access_token`, `password`, etc.).
+4. **Verification (`backend/tests/test_api_security.py`):** Verified mass-assignment rejection, control-char rejection, secret/JWT redaction, security headers & CORS, sliding-window & `429` enforcement ignoring spoofed `X-Forwarded-For`, JWT tampering/expiry/revocation, cross-customer/cross-store IDOR isolation, SQLi search safety, and no stack-trace/SQL leakage (`160 passed in 144.98s` across the complete backend suite). No OCR file-upload endpoint exists yet; approved temporary-image deletion rules remain documented for future OCR implementation.
+
+---
+
+## Payment Verification & Financial Data Integrity (Phase 65)
+
+Audited and strengthened Cash, Direct Store UPI, Udhaar ledger, walk-in POS, and Razorpay online payment verification with zero database migrations (reusing existing `payments` Razorpay columns, unique indexes, `gateway_expenses`, and append-only `udhaar_ledger_entries` constraints/triggers across `app/core/config.py`, `app/schemas/razorpay_payments.py`, `app/services/{razorpay_service,financial_reconciliation,customer_payments}.py`, `app/api/{razorpay_payments,router}.py`, and `.env.example`):
+
+1. **Razorpay Order Creation & Server-Side Verification:**
+   - `POST /api/v1/customer/invoices/{invoice_id}/payments/razorpay/order` (`require_customer`, `Idempotency-Key`): Validates invoice eligibility and balance before calling Razorpay (`httpx2` `RazorpayHttpGatewayClient` or local/testing-only `MockRazorpayGatewayClient`) strictly outside DB write locks, converts INR `Decimal` to exact integer paise (zero floats), re-locks `Invoice` (`SELECT ... FOR UPDATE`), re-validates idempotency & outstanding balance, and stores `Payment(payment_mode='RAZORPAY', verification_status='PENDING', razorpay_signature_verified=False)`. Rejects `RAZORPAY_MOCK_MODE=true` in production and non-HTTPS live endpoints.
+   - `POST /api/v1/customer/payments/razorpay/verify` (`require_customer`): Performs constant-time HMAC-SHA256 verification over `razorpay_order_id|razorpay_payment_id`, enforces customer/store ownership (`404` non-leakage), blocks duplicate `razorpay_payment_id` reuse (`409`), handles idempotent replay, atomically marks `VERIFIED` (`razorpay_signature_verified=True`) + posts `UdhaarLedgerEntry(PAYMENT_CREDIT)` + queues `PAYMENT_RECORDED`, and dispatches outbox notifications post-commit.
+2. **Signed Idempotent Webhooks & Gateway Expenses (`POST /api/v1/webhooks/razorpay`):**
+   - Rate-limited (`RATE_LIMIT_WEBHOOK_PER_MINUTE`) and verified via constant-time HMAC-SHA256 `X-Razorpay-Signature` over raw request bytes (`403` on missing/invalid signature).
+   - Processes `payment.captured`, `order.paid`, and `payment.failed` with exact integer paise amount & INR currency matching, strictly monotonic transitions (never regressing `VERIFIED` on late `payment.failed`), and separate shopkeeper-borne `GatewayExpense` recording (`gross_payment_amount`, `gateway_fee_amount`, `tax_amount`, `total_charge_amount = fee + tax`) without ever deducting gateway fees from customer payment credit.
+3. **Read-Only Financial Reconciliation (`GET /api/v1/shopkeeper/financial-reconciliation`):**
+   - Store-scoped (`require_shopkeeper`) batch audit checking invoices, payments, adjustments, `udhaar_ledger_entries`, and `gateway_expenses` (`compute_batch_invoice_financials`, zero mutations) for missing debit/credit/adjustment entries, unexpected non-verified credits, ledger balance mismatches, duplicate active UPI references, ownership mismatches, gateway expense mismatches, and negative net payables.
+4. **Verification (`backend/tests/test_payment_verification_integrity.py`):** Verified paise precision, config guards, `httpx2` mock transport & secret redaction, end-to-end Razorpay order/verify/replay/isolation, signed webhook lifecycle & `GatewayExpense`, `Barrier(2)` concurrent Cash overpayment prevention, and read-only reconciliation anomaly detection (`165 passed in 196.15s` across the complete backend suite). Live Razorpay verification remains pending real merchant test/live credentials.
+
+---
+
+## Backend API Testing (Phase 66)
+
+Audited the full FastAPI OpenAPI surface (`88` HTTP operations across `39` test modules, zero missing summaries, zero unexpectedly unsecured routes) and added cross-module integration testing (`backend/tests/test_backend_api_integration.py`) with zero database migrations:
+
+1. **Bug Discovered & Fixed (`app/services/walkin_pos.py`):** `_resolve_or_create_generic_walkin_customer()` passed invalid keyword argument `preferred_language="en"` to `Customer(...)` (the column exists only on `User`), which crashed the first anonymous Walk-in Cash invoice on any fresh store with HTTP `500 TypeError`. Removed the stray argument; verified via both the full lifecycle test and `test_walkin_pos_billing.py`.
+2. **Cross-Module Integration Coverage (`backend/tests/test_backend_api_integration.py`):**
+   - `test_openapi_contract_health_and_error_envelopes`: Verifies all `88` OpenAPI operations, `/health` & `/api/v1/health`, JSON `404` for unknown routes, and clean `422` JSON envelopes for malformed UUID path parameters and out-of-range query parameters.
+   - `test_rbac_auth_matrix_across_all_protected_routes`: Dynamically invokes every protected OpenAPI endpoint verifying `401` when unauthenticated and `403` when accessed by the opposite role (`CUSTOMER` vs `SHOPKEEPER`).
+   - `test_unified_notifications_endpoints_and_isolation`: Covers the unified `GET /api/v1/notifications/unread-count` and `POST /api/v1/notifications/read-all` endpoints alongside list and single mark-read (`403` cross-store, `404` missing ID, idempotent `marked_count`).
+   - `test_full_store_lifecycle_integration_end_to_end`: Runs shopkeeper invite+OTP registration, profile/store UPI & WhatsApp opt-in, bilingual catalog CRUD, customer OTP registration (confirming `dev_mock_otp` is absent), order -> review -> manual pricing -> immutable invoice -> `ANDROID_SHARE` log, partial Cash + rejected/verified Direct UPI + Credit/Debit Adjustment Notes + Razorpay HMAC verify & signed webhook `GatewayExpense` + final Cash settlement, fresh-store anonymous Walk-in Cash invoice, Udhaar/outstanding/reconciliation checks, unified notifications `read-all`, refresh-token rotation/reuse revocation, and logout revocation.
+3. **Scope Notes & Verification:**
+   - Full backend suite: **`169 passed in 154.48s (0:02:34)`** (`0` failed, `0` skipped, `0` warnings; `88/88` OpenAPI HTTP operations referenced across `backend/tests/*.py`).
+   - Customer shopping lists and saved wishlists remain Android-local (`AsyncStorage`) per approved architecture (no backend CRUD routes).
+   - `pytest-cov` is not installed in `backend/.venv`, so line/branch coverage percentage is not reported (no extra packages were added).
+   - External Razorpay, Meta WhatsApp Cloud API, FCM, and live SMS/OTP providers remain mocked in tests; live verification awaits production credentials.
+
+---
+
+## End-to-End Store Scenarios (Phase 68)
+
+Added `backend/tests/test_e2e_store_scenarios.py` (7 standalone PostgreSQL 19 scenario tests, zero production code changes, zero DB migrations, deterministic mocks for Razorpay/FCM/WhatsApp/SMS):
+
+- **Scenario A:** Bilingual catalog browse (no prices), order with catalog + unavailable item + custom Hindi request, partial fulfillment review, manual line pricing, immutable invoice excluding unavailable item, duplicate invoice `409`, `NEW_ORDER` & `INVOICE_GENERATED` notifications.
+- **Scenario B:** Partial Cash + pending Direct UPI (no balance drop) + rejected UPI (zero credit/notification) + verified UPI + final Cash (`PAID 0.00`), payment history, Udhaar `PAYMENT_CREDIT` counts, and reconciliation.
+- **Scenario C:** Razorpay mock order integer-paise conversion, invalid/valid HMAC checkout verify, signed webhook `payment.captured` + duplicate `order.paid` + late `payment.failed` monotonic check, separate `GatewayExpense` without reducing customer credit, genuine second-order failure, and reconciliation.
+- **Scenario D:** `CREDIT` note causing `EXCESS_PAID` (`30.00`, never negative) followed by `DEBIT` note restoring `PARTIALLY_PAID` (`20.00`), immutable original invoice (`300.00`), adjustment audit logs, and Udhaar reconciliation.
+- **Scenario E:** Anonymous walk-in Cash-only enforcement (zero registered `User`, zero Udhaar) and registered customer search + counter POS partial Cash + Udhaar balance.
+- **Scenario F:** Notification targeting, pending-UPI exclusion, unread/read-all, and WhatsApp outbox consent gating (`SKIPPED`/`CONSENT_NOT_GRANTED` for opt-out vs `ACCEPTED` `MOCK` for opt-in).
+- **Scenario G:** Two-store isolation across products, orders, invoices, customer search, payments, Udhaar, and store-scoped reconciliation (`404` non-leakage).
+
+**Verification:** **`176 passed in 208.71s (0:03:28)`** (`0` failed, `0` skipped, `0` warnings). Live external provider transactions remain deferred until after Phase 70.
+
+---
+
+## Performance, Bug Fixes & Final Optimization (Phase 69)
+
+Profiled `15` core API endpoints against isolated PostgreSQL 19 (5 registered customers, 10 invoices, 10 payments) and reviewed dependency/security hygiene with zero DB migrations:
+
+1. **Udhaar Dashboard N+1 Elimination (`app/services/udhaar.py`):** Replaced the per-customer `_compute_customer_udhaar_metrics` loop in `list_shopkeeper_udhaar_customers` with batched `_compute_batch_customer_udhaar_metrics` (`compute_batch_invoice_financials` + grouped `UdhaarLedgerEntry` and `Payment` aggregates, deriving latest invoice timestamp in memory):
+   - **Before:** `36` SQL queries (`60.3 ms`) for 5 customers (`O(N)`, +6 queries/customer)
+   - **After:** **`11` SQL queries (`42.3 ms`)** — **−69.4% SQL queries (`3.27×` fewer)**, **−29.9% latency**, strictly **`O(1)`** (`11` queries verified identically for 2 and 8 customers)
+2. **Background Outbox Dispatch Fix (`app/services/fcm_outbox.py:258`, `app/services/whatsapp_outbox.py:540`):** Removed the stray `settings` argument passed to zero-arg `@lru_cache`d `get_session_factory()`, which previously raised `TypeError: unhashable type: 'Settings'` inside async post-commit dispatch threads.
+3. **Regression Tests & Verification:**
+   - Added `backend/tests/test_performance_optimizations.py` (`2/2` passed in `6.23s`).
+   - Full backend suite: **`178 passed in 209.74s (0:03:29)`** (`0` failed, `0` skipped, `0` warnings).
+   - Remaining operational note: in-memory rate limiting (`app/core/rate_limit.py`) covers a single worker process; multi-instance production deployments should use Redis or edge throttling.
+
+---
+
+## MVP Deployment Readiness (Phase 70)
+
+Prepared backend deployment documentation and completed the final pre-deployment audit — see [DEPLOYMENT.md](../DEPLOYMENT.md):
+
+- **Live Local DB Verified:** `smart_kirana` (`PostgreSQL 19.0`) connected (`DB_READY=True`), Alembic head `a94c2f3e8d10` (`alembic check`: `No new upgrade operations detected.`), `25` domain tables, `3` sequences (`seq_order_number`, `seq_invoice_number`, `seq_adjustment_number`), `2` extensions (`pg_trgm`, `plpgsql`), `19` triggers.
+- **Production Config Guards Verified:** Confirmed `ENVIRONMENT=production` rejects `OTP_DELIVERY_MODE=mock`, `RAZORPAY_MOCK_MODE=true`, `DEBUG=true`, and non-HTTPS `RAZORPAY_API_BASE_URL`, while starting cleanly with optional integrations disabled (`RAZORPAY_ENABLED=false`, `FCM_ENABLED=false`).
+- **Final Verification (`2026-12-21`):** **`178 passed in 210.71s (0:03:30)`** (`0` failed, `0` skipped, `0` warnings). Live cloud hosting, HTTPS domain, and external provider credentials remain pending owner action.
+
+---
+
 ## Running Locally
 
 Start the development server from `backend/`:
