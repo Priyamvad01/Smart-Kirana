@@ -42,6 +42,7 @@ if TYPE_CHECKING:
         FcmDeviceToken,
         Notification,
         NotificationOutbox,
+        WhatsappNotificationDelivery,
         WhatsappShareLog,
     )
     from app.models.order import Order, OrderItem
@@ -135,6 +136,9 @@ class Store(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     whatsapp_share_logs: Mapped[list["WhatsappShareLog"]] = relationship(
         back_populates="store", passive_deletes=True
     )
+    whatsapp_notification_deliveries: Mapped[list["WhatsappNotificationDelivery"]] = relationship(
+        back_populates="store", passive_deletes=True
+    )
 
 
 class User(UUIDPrimaryKeyMixin, StoreOwnedMixin, TimestampMixin, Base):
@@ -164,6 +168,12 @@ class User(UUIDPrimaryKeyMixin, StoreOwnedMixin, TimestampMixin, Base):
     )
     pin_locked_until: Mapped[TimestampTZ | None] = mapped_column(nullable=True)
     last_login_at: Mapped[TimestampTZ | None] = mapped_column(nullable=True)
+    whatsapp_notifications_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    whatsapp_consent_updated_at: Mapped[TimestampTZ | None] = mapped_column(
+        nullable=True
+    )
 
     store: Mapped["Store"] = relationship(back_populates="users")
     sessions: Mapped[list["UserSession"]] = relationship(
@@ -208,6 +218,9 @@ class User(UUIDPrimaryKeyMixin, StoreOwnedMixin, TimestampMixin, Base):
     )
     whatsapp_share_logs: Mapped[list["WhatsappShareLog"]] = relationship(
         back_populates="shared_by_user", passive_deletes=True
+    )
+    whatsapp_notification_deliveries: Mapped[list["WhatsappNotificationDelivery"]] = relationship(
+        back_populates="recipient_user", passive_deletes=True
     )
 
 

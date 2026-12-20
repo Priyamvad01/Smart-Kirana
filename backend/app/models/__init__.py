@@ -16,6 +16,7 @@ from app.models.notification import (
     FcmDeviceToken,
     Notification,
     NotificationOutbox,
+    WhatsappNotificationDelivery,
     WhatsappShareLog,
 )
 from app.models.order import Order, OrderItem
@@ -53,5 +54,6 @@ __all__ = [
     "FcmDeviceToken",
     "Notification",
     "NotificationOutbox",
+    "WhatsappNotificationDelivery",
     "WhatsappShareLog",
 ]
