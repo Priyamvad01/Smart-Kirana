@@ -11,36 +11,20 @@ import type {
   CustomerStackParamList,
   CustomerStackScreenProps,
   CustomerTabParamList,
-  CustomerTabScreenProps,
 } from "@/navigation/types";
 import { CustomerCatalogScreen } from "@/screens/CustomerCatalogScreen";
 import { CustomerDashboardScreen } from "@/screens/CustomerDashboardScreen";
+import { CustomerNotificationCenterScreen } from "@/screens/CustomerNotificationCenterScreen";
+import { CustomerOrdersInvoicesScreen } from "@/screens/CustomerOrdersInvoicesScreen";
+import { CustomerPaymentHistoryScreen } from "@/screens/CustomerPaymentHistoryScreen";
+import { CustomerPaymentScreen } from "@/screens/CustomerPaymentScreen";
 import { CustomerSavedListsScreen } from "@/screens/CustomerSavedListsScreen";
 import { CustomerShoppingListScreen } from "@/screens/CustomerShoppingListScreen";
+import { CustomerUdhaarScreen } from "@/screens/CustomerUdhaarScreen";
 import { PlaceholderRouteScreen } from "@/screens/PlaceholderRouteScreen";
 
 const Tab = createBottomTabNavigator<CustomerTabParamList>();
 const Stack = createNativeStackNavigator<CustomerStackParamList>();
-
-function CustomerOrdersTabPlaceholder({
-  navigation,
-}: CustomerTabScreenProps<"CustomerOrdersPlaceholder">): React.JSX.Element {
-  const { t } = useTranslation();
-  return (
-    <PlaceholderRouteScreen
-      badge={t("placeholders.ordersTabBadge")}
-      title={t("placeholders.ordersTabTitle")}
-      description={t("placeholders.ordersTabDesc")}
-      actions={[
-        {
-          label: t("placeholders.returnHomeTab"),
-          variant: "secondary",
-          onPress: () => navigation.navigate("CustomerHomePlaceholder"),
-        },
-      ]}
-    />
-  );
-}
 
 function CustomerTabsNavigator(): React.JSX.Element {
   const { t } = useTranslation();
@@ -85,9 +69,10 @@ function CustomerTabsNavigator(): React.JSX.Element {
       />
       <Tab.Screen
         name="CustomerOrdersPlaceholder"
-        component={CustomerOrdersTabPlaceholder}
+        component={CustomerOrdersInvoicesScreen}
         options={{
           title: t("navigation.tabs.orders"),
+          headerTitle: t("customerPayments.list.title"),
           tabBarAccessibilityLabel: t("a11y.ordersTab"),
         }}
       />
@@ -132,6 +117,26 @@ export function CustomerNavigator(): React.JSX.Element {
         name="CustomerSavedLists"
         component={CustomerSavedListsScreen}
         options={{ title: t("savedLists.screenTitle") }}
+      />
+      <Stack.Screen
+        name="CustomerPayment"
+        component={CustomerPaymentScreen}
+        options={{ title: t("navigation.headers.customerPayment") }}
+      />
+      <Stack.Screen
+        name="CustomerUdhaar"
+        component={CustomerUdhaarScreen}
+        options={{ title: t("navigation.headers.customerUdhaar") }}
+      />
+      <Stack.Screen
+        name="CustomerPaymentHistory"
+        component={CustomerPaymentHistoryScreen}
+        options={{ title: t("navigation.headers.customerPaymentHistory") }}
+      />
+      <Stack.Screen
+        name="CustomerNotifications"
+        component={CustomerNotificationCenterScreen}
+        options={{ title: t("navigation.headers.notifications") }}
       />
       <Stack.Screen
         name="CustomerRoutePlaceholder"

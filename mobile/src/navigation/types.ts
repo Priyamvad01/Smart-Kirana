@@ -2,6 +2,7 @@ import type { BottomTabScreenProps } from "@react-navigation/bottom-tabs";
 import type { CompositeScreenProps, NavigatorScreenParams } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 
+import type { WalkinCustomerSelection } from "@/services";
 import type { UserRole } from "@/types";
 
 export type AuthStepPlaceholder =
@@ -25,6 +26,20 @@ export type CustomerTabParamList = {
 export type CustomerStackParamList = {
   CustomerTabs: NavigatorScreenParams<CustomerTabParamList> | undefined;
   CustomerSavedLists: undefined;
+  CustomerPayment: {
+    readonly invoiceId: string;
+    readonly invoiceNumber?: string;
+    readonly expectedStoreId?: string;
+  };
+  CustomerUdhaar: { readonly expectedStoreId?: string } | undefined;
+  CustomerPaymentHistory:
+    | {
+        readonly invoiceId?: string;
+        readonly invoiceNumber?: string;
+        readonly expectedStoreId?: string;
+      }
+    | undefined;
+  CustomerNotifications: { readonly expectedStoreId?: string } | undefined;
   CustomerRoutePlaceholder: { readonly sectionTitle: string };
 };
 
@@ -42,6 +57,37 @@ export type ShopkeeperStackParamList = {
     readonly expectedStoreId?: string;
   };
   ShopkeeperProducts: { readonly expectedStoreId?: string } | undefined;
+  ShopkeeperUdhaar: { readonly expectedStoreId?: string } | undefined;
+  ShopkeeperCustomerUdhaarDetail: {
+    readonly customerId: string;
+    readonly customerName?: string;
+    readonly mobileNumber?: string;
+    readonly expectedStoreId?: string;
+  };
+  ShopkeeperPaymentHistory:
+    | {
+        readonly customerId?: string;
+        readonly customerName?: string;
+        readonly invoiceId?: string;
+        readonly invoiceNumber?: string;
+        readonly expectedStoreId?: string;
+      }
+    | undefined;
+  ShopkeeperWalkinBillEntry:
+    | {
+        readonly expectedStoreId?: string;
+        readonly selectedCustomer?: WalkinCustomerSelection;
+      }
+    | undefined;
+  ShopkeeperWalkinCustomerRegister:
+    | {
+        readonly expectedStoreId?: string;
+        readonly prefillMobile?: string;
+      }
+    | undefined;
+  ShopkeeperWalkinQuickEntry: { readonly expectedStoreId?: string } | undefined;
+  ShopkeeperWalkinBillReview: { readonly expectedStoreId?: string } | undefined;
+  ShopkeeperNotifications: { readonly expectedStoreId?: string } | undefined;
   ShopkeeperRoutePlaceholder: { readonly sectionTitle: string };
 };
 

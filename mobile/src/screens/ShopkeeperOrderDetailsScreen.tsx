@@ -17,20 +17,38 @@ import { useTranslation } from "@/hooks";
 import type { ShopkeeperStackScreenProps } from "@/navigation";
 import {
   countManualPriceProgress,
+  createShopkeeperInvoiceAdjustment,
   formatInrCurrency,
   formatOrderTimestampLabel,
   generateShopkeeperOrderInvoice,
   isOrderItemEligibleForManualPrice,
+  loadShopkeeperInvoicePayments,
   loadShopkeeperOrderBillSummary,
   loadShopkeeperOrderDetails,
   loadShopkeeperOrderInvoice,
+  previewInvoicePdfDocument,
+  recordShopkeeperCashPayment,
   saveShopkeeperOrderItemReviews,
   saveShopkeeperOrderManualPrices,
+  shareInvoicePdfViaAndroidSheet,
+  shareInvoiceSummaryTextViaSheet,
   validateManualLineAmountInput,
   validateOrderItemReviewInput,
+  verifyShopkeeperUpiPayment,
+  type CreateShopkeeperInvoiceAdjustmentOptions,
+  type InvoicePdfPreviewResult,
+  type InvoiceShareOutcomeResult,
+  type LoadShopkeeperInvoicePaymentsOptions,
   type LoadShopkeeperOrderBillSummaryOptions,
+  type PreviewInvoicePdfOptions,
+  type RecordShopkeeperCashPaymentOptions,
   type SaveShopkeeperOrderManualPricesOptions,
   type SaveShopkeeperOrderReviewOptions,
+  type ShareInvoicePdfOptions,
+  type ShareInvoiceSummaryTextOptions,
+  type ShopkeeperInvoice,
+  type ShopkeeperInvoiceAdjustmentCreateResult,
+  type ShopkeeperInvoicePaymentsLoadResult,
   type ShopkeeperOrderBillSummaryLoadResult,
   type ShopkeeperOrderDetailLoadResult,
   type ShopkeeperOrderDetailSaveResult,
@@ -39,9 +57,19 @@ import {
   type ShopkeeperOrderInvoiceOptions,
   type ShopkeeperOrderItemDetail,
   type ShopkeeperOrderPricingStatus,
+  type ShopkeeperPaymentMutationResult,
+  type ShopkeeperPaymentRecord,
+  type VerifyShopkeeperUpiPaymentOptions,
 } from "@/services";
 import { theme, useResponsiveLayout } from "@/theme";
-import { APPROVED_STANDARD_UNITS } from "@/utils";
+import {
+  APPROVED_STANDARD_UNITS,
+  buildInvoiceSummaryText,
+  formatCustomerInrCurrency,
+  parseMonetaryStringToPaise,
+  validateCustomerPaymentAmountInput,
+  validateUpiReferenceInput,
+} from "@/utils";
 
 export type ShopkeeperOrderDetailsNavigator = Pick<
   ShopkeeperStackScreenProps<"ShopkeeperOrderDetails">["navigation"],
@@ -71,14 +99,42 @@ export interface ShopkeeperOrderDetailsScreenProps {
   readonly generateOrderInvoice?: (
     options: ShopkeeperOrderInvoiceOptions,
   ) => Promise<ShopkeeperOrderInvoiceGenerateResult>;
+  readonly shareInvoicePdf?: (
+    options: ShareInvoicePdfOptions,
+  ) => Promise<InvoiceShareOutcomeResult>;
+  readonly previewInvoicePdf?: (
+    options: PreviewInvoicePdfOptions,
+  ) => Promise<InvoicePdfPreviewResult>;
+  readonly shareInvoiceSummaryText?: (
+    options: ShareInvoiceSummaryTextOptions,
+  ) => Promise<InvoiceShareOutcomeResult>;
+  readonly loadInvoicePayments?: (
+    options: LoadShopkeeperInvoicePaymentsOptions,
+  ) => Promise<ShopkeeperInvoicePaymentsLoadResult>;
+  readonly recordCashPayment?: (
+    options: RecordShopkeeperCashPaymentOptions,
+  ) => Promise<ShopkeeperPaymentMutationResult>;
+  readonly verifyUpiPayment?: (
+    options: VerifyShopkeeperUpiPaymentOptions,
+  ) => Promise<ShopkeeperPaymentMutationResult>;
+  readonly createInvoiceAdjustment?: (
+    options: CreateShopkeeperInvoiceAdjustmentOptions,
+  ) => Promise<ShopkeeperInvoiceAdjustmentCreateResult>;
   readonly initialState?: ShopkeeperOrderDetailLoadResult;
   readonly initialBillSummary?: ShopkeeperOrderBillSummaryLoadResult;
   readonly initialInvoice?: ShopkeeperOrderInvoiceLoadResult;
+  readonly initialInvoicePayments?: ShopkeeperInvoicePaymentsLoadResult;
 }
 
 interface ReviewBannerState {
   readonly tone: "success" | "error";
   readonly message: string;
+}
+
+interface ShareFeedbackState {
+  readonly tone: "success" | "warning" | "error";
+  readonly message: string;
+  readonly canRetryPdfShare: boolean;
 }
 
 function resolvePrimaryItemName(
@@ -163,9 +219,17 @@ export function ShopkeeperOrderDetailsScreen({
   loadBillSummary,
   loadOrderInvoice,
   generateOrderInvoice,
+  shareInvoicePdf,
+  previewInvoicePdf,
+  shareInvoiceSummaryText,
+  loadInvoicePayments,
+  recordCashPayment,
+  verifyUpiPayment,
+  createInvoiceAdjustment,
   initialState,
   initialBillSummary,
   initialInvoice,
+  initialInvoicePayments,
 }: ShopkeeperOrderDetailsScreenProps): React.JSX.Element {
   const responsive = useResponsiveLayout();
   const { language, t } = useTranslation();
@@ -183,6 +247,32 @@ export function ShopkeeperOrderDetailsScreen({
   const [isConfirmingInvoice, setIsConfirmingInvoice] = useState<boolean>(false);
   const [isGeneratingInvoice, setIsGeneratingInvoice] = useState<boolean>(false);
   const [invoiceActionError, setInvoiceActionError] = useState<string | null>(null);
+  const [isSharingInvoice, setIsSharingInvoice] = useState<boolean>(false);
+  const [isPreviewingInvoice, setIsPreviewingInvoice] = useState<boolean>(false);
+  const [shareFeedback, setShareFeedback] = useState<ShareFeedbackState | null>(null);
+
+  const [invoicePaymentsState, setInvoicePaymentsState] =
+    useState<ShopkeeperInvoicePaymentsLoadResult | null>(initialInvoicePayments ?? null);
+  const [isLoadingInvoicePayments, setIsLoadingInvoicePayments] = useState<boolean>(false);
+  const [showCashForm, setShowCashForm] = useState<boolean>(false);
+  const [cashAmountText, setCashAmountText] = useState<string>("");
+  const [cashNotesText, setCashNotesText] = useState<string>("");
+  const [isConfirmingCash, setIsConfirmingCash] = useState<boolean>(false);
+  const [isRecordingCash, setIsRecordingCash] = useState<boolean>(false);
+  const [cashFormError, setCashFormError] = useState<string | null>(null);
+  const [reviewingUpiPaymentId, setReviewingUpiPaymentId] = useState<string | null>(null);
+  const [verifyUpiRefText, setVerifyUpiRefText] = useState<string>("");
+  const [upiVerifyError, setUpiVerifyError] = useState<string | null>(null);
+  const [isVerifyingUpi, setIsVerifyingUpi] = useState<boolean>(false);
+  const [showAdjustmentForm, setShowAdjustmentForm] = useState<boolean>(false);
+  const [adjustmentType, setAdjustmentType] = useState<"CREDIT" | "DEBIT">("CREDIT");
+  const [adjustmentAmountText, setAdjustmentAmountText] = useState<string>("");
+  const [adjustmentReasonText, setAdjustmentReasonText] = useState<string>("");
+  const [isConfirmingAdjustment, setIsConfirmingAdjustment] = useState<boolean>(false);
+  const [isCreatingAdjustment, setIsCreatingAdjustment] = useState<boolean>(false);
+  const [adjustmentFormError, setAdjustmentFormError] = useState<string | null>(null);
+  const [paymentActionBanner, setPaymentActionBanner] =
+    useState<ReviewBannerState | null>(null);
 
   const [reviewingItemId, setReviewingItemId] = useState<string | null>(null);
   const [reviewAvailable, setReviewAvailable] = useState<boolean>(true);
@@ -202,7 +292,38 @@ export function ShopkeeperOrderDetailsScreen({
   const isSavingReviewRef = useRef<boolean>(false);
   const isSavingManualPriceRef = useRef<boolean>(false);
   const isGeneratingInvoiceRef = useRef<boolean>(false);
+  const isSharingInvoiceRef = useRef<boolean>(false);
+  const invoicePaymentsInFlightRef = useRef<boolean>(false);
+  const isRecordingCashRef = useRef<boolean>(false);
+  const isVerifyingUpiRef = useRef<boolean>(false);
+  const isCreatingAdjustmentRef = useRef<boolean>(false);
+  const cashIdempotencyKeyRef = useRef<string | null>(null);
+  const adjustmentIdempotencyKeyRef = useRef<string | null>(null);
   const activeControllerRef = useRef<AbortController | null>(null);
+
+  const runLoadInvoicePayments = useCallback(
+    async (invoiceId: string, signal?: AbortSignal): Promise<void> => {
+      if (invoicePaymentsInFlightRef.current) {
+        return;
+      }
+      invoicePaymentsInFlightRef.current = true;
+      setIsLoadingInvoicePayments(true);
+      try {
+        const result = loadInvoicePayments
+          ? await loadInvoicePayments({ invoiceId, expectedStoreId, signal })
+          : await loadShopkeeperInvoicePayments({ invoiceId, expectedStoreId, signal });
+        if (!signal?.aborted) {
+          setInvoicePaymentsState(result);
+        }
+      } finally {
+        invoicePaymentsInFlightRef.current = false;
+        if (!signal?.aborted) {
+          setIsLoadingInvoicePayments(false);
+        }
+      }
+    },
+    [expectedStoreId, loadInvoicePayments],
+  );
 
   const runLoadInvoice = useCallback(
     async (signal?: AbortSignal): Promise<void> => {
@@ -218,6 +339,9 @@ export function ShopkeeperOrderDetailsScreen({
           : await loadShopkeeperOrderInvoice({ orderId, expectedStoreId, signal });
         if (!signal?.aborted) {
           setInvoiceState(result);
+          if (result.status === "ready") {
+            void runLoadInvoicePayments(result.invoice.invoice_id, signal);
+          }
         }
       } finally {
         invoiceInFlightRef.current = false;
@@ -226,7 +350,7 @@ export function ShopkeeperOrderDetailsScreen({
         }
       }
     },
-    [expectedStoreId, loadOrderInvoice, orderId],
+    [expectedStoreId, loadOrderInvoice, orderId, runLoadInvoicePayments],
   );
 
   const runLoadBillSummary = useCallback(
@@ -561,7 +685,10 @@ export function ShopkeeperOrderDetailsScreen({
               `₹${result.invoice.original_total}`,
           }),
         });
-        await runLoadBillSummary();
+        await Promise.all([
+          runLoadBillSummary(),
+          runLoadInvoicePayments(result.invoice.invoice_id),
+        ]);
       } else {
         setInvoiceActionError(result.message);
         if (result.status === "rejected" && result.errorCode === "ORDER_ALREADY_INVOICED") {
@@ -580,7 +707,467 @@ export function ShopkeeperOrderDetailsScreen({
     }
   };
 
-  const isActionBusy = isSavingReview || isSavingManualPrice || isGeneratingInvoice;
+  const applyShareOutcomeFeedback = (
+    result: InvoiceShareOutcomeResult,
+    mode: "pdf" | "text",
+  ): void => {
+    if (result.status === "opened") {
+      setShareFeedback({
+        tone: "success",
+        message:
+          mode === "pdf"
+            ? t("shopkeeperOrderDetails.invoice.share.openedPdfSuccess")
+            : t("shopkeeperOrderDetails.invoice.share.openedTextSuccess"),
+        canRetryPdfShare: false,
+      });
+      return;
+    }
+    if (result.status === "cancelled") {
+      setShareFeedback({
+        tone: "warning",
+        message: t("shopkeeperOrderDetails.invoice.share.cancelledNotice"),
+        canRetryPdfShare: mode === "pdf",
+      });
+      return;
+    }
+    if (result.status === "unavailable") {
+      setShareFeedback({
+        tone: "warning",
+        message: t("shopkeeperOrderDetails.invoice.share.unavailableNotice"),
+        canRetryPdfShare: false,
+      });
+      return;
+    }
+    setShareFeedback({
+      tone: "error",
+      message:
+        result.stage === "pdf"
+          ? t("shopkeeperOrderDetails.invoice.share.pdfErrorNotice", {
+              reason: result.message,
+            })
+          : t("shopkeeperOrderDetails.invoice.share.shareErrorNotice", {
+              reason: result.message,
+            }),
+      canRetryPdfShare: mode === "pdf",
+    });
+  };
+
+  const handleShareInvoicePdf = async (invoice: ShopkeeperInvoice): Promise<void> => {
+    if (isSharingInvoiceRef.current || isGeneratingInvoiceRef.current) {
+      return;
+    }
+    isSharingInvoiceRef.current = true;
+    setIsSharingInvoice(true);
+    setShareFeedback(null);
+
+    try {
+      const dialogTitle = t("shopkeeperOrderDetails.invoice.share.dialogTitle", {
+        invoiceNumber: invoice.invoice_number,
+      });
+      const result = shareInvoicePdf
+        ? await shareInvoicePdf({
+            invoice,
+            language,
+            dialogTitle,
+            expectedStoreId,
+          })
+        : await shareInvoicePdfViaAndroidSheet({
+            invoice,
+            language,
+            dialogTitle,
+            expectedStoreId,
+          });
+      applyShareOutcomeFeedback(result, "pdf");
+    } finally {
+      isSharingInvoiceRef.current = false;
+      setIsSharingInvoice(false);
+    }
+  };
+
+  const handlePreviewInvoicePdf = async (invoice: ShopkeeperInvoice): Promise<void> => {
+    if (isSharingInvoiceRef.current || isGeneratingInvoiceRef.current) {
+      return;
+    }
+    isSharingInvoiceRef.current = true;
+    setIsPreviewingInvoice(true);
+    setShareFeedback(null);
+
+    try {
+      const result = previewInvoicePdf
+        ? await previewInvoicePdf({ invoice, language })
+        : await previewInvoicePdfDocument({ invoice, language });
+      if (result.status === "opened") {
+        setShareFeedback({
+          tone: "success",
+          message: t("shopkeeperOrderDetails.invoice.share.previewOpenedNotice"),
+          canRetryPdfShare: false,
+        });
+      } else if (result.status === "cancelled") {
+        setShareFeedback({
+          tone: "warning",
+          message: t("shopkeeperOrderDetails.invoice.share.previewCancelledNotice"),
+          canRetryPdfShare: false,
+        });
+      } else {
+        setShareFeedback({
+          tone: "error",
+          message: t("shopkeeperOrderDetails.invoice.share.previewErrorNotice", {
+            reason: result.message,
+          }),
+          canRetryPdfShare: false,
+        });
+      }
+    } finally {
+      isSharingInvoiceRef.current = false;
+      setIsPreviewingInvoice(false);
+    }
+  };
+
+  const handleShareInvoiceSummaryText = async (
+    invoice: ShopkeeperInvoice,
+  ): Promise<void> => {
+    if (isSharingInvoiceRef.current || isGeneratingInvoiceRef.current) {
+      return;
+    }
+    isSharingInvoiceRef.current = true;
+    setIsSharingInvoice(true);
+    setShareFeedback(null);
+
+    try {
+      const title = t("shopkeeperOrderDetails.invoice.share.dialogTitle", {
+        invoiceNumber: invoice.invoice_number,
+      });
+      const result = shareInvoiceSummaryText
+        ? await shareInvoiceSummaryText({
+            invoice,
+            language,
+            title,
+            expectedStoreId,
+          })
+        : await shareInvoiceSummaryTextViaSheet({
+            invoice,
+            language,
+            title,
+            expectedStoreId,
+          });
+      applyShareOutcomeFeedback(result, "text");
+    } finally {
+      isSharingInvoiceRef.current = false;
+      setIsSharingInvoice(false);
+    }
+  };
+
+  const handleReviewCashEntry = (outstandingAmount: string): void => {
+    if (isRecordingCashRef.current) {
+      return;
+    }
+    const validation = validateCustomerPaymentAmountInput(cashAmountText, {
+      outstandingAmount,
+      paymentSummaryReliable: true,
+      allowsPartialPayment: true,
+    });
+    if (!validation.valid) {
+      const errorKeyMap = {
+        required: "customerPayments.screen.errors.required",
+        negative: "customerPayments.screen.errors.negative",
+        nonPositive: "customerPayments.screen.errors.nonPositive",
+        tooManyDecimals: "customerPayments.screen.errors.tooManyDecimals",
+        invalid: "customerPayments.screen.errors.invalid",
+        tooLarge: "customerPayments.screen.errors.tooLarge",
+        exceedsOutstanding: "customerPayments.screen.errors.exceedsOutstanding",
+        partialNotAllowed: "customerPayments.screen.errors.partialNotAllowed",
+        unreliableBalance: "customerPayments.screen.errors.unreliableBalance",
+        noOutstandingBalance: "customerPayments.screen.errors.noOutstandingBalance",
+      } as const;
+      setCashFormError(t(errorKeyMap[validation.errorCode]));
+      return;
+    }
+    setCashFormError(null);
+    setIsConfirmingCash(true);
+  };
+
+  const handleConfirmRecordCash = async (
+    invoiceId: string,
+    outstandingAmount: string,
+  ): Promise<void> => {
+    if (isRecordingCashRef.current || isVerifyingUpiRef.current) {
+      return;
+    }
+    const validation = validateCustomerPaymentAmountInput(cashAmountText, {
+      outstandingAmount,
+      paymentSummaryReliable: true,
+      allowsPartialPayment: true,
+    });
+    if (!validation.valid) {
+      setIsConfirmingCash(false);
+      handleReviewCashEntry(outstandingAmount);
+      return;
+    }
+
+    if (!cashIdempotencyKeyRef.current) {
+      cashIdempotencyKeyRef.current = `shop-cash-${invoiceId}-${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 8)}`;
+    }
+
+    isRecordingCashRef.current = true;
+    setIsRecordingCash(true);
+    setCashFormError(null);
+    setPaymentActionBanner(null);
+
+    try {
+      const trimmedNotes = cashNotesText.trim();
+      const result = recordCashPayment
+        ? await recordCashPayment({
+            invoiceId,
+            amount: validation.amountDecimal,
+            notes: trimmedNotes.length > 0 ? trimmedNotes : null,
+            idempotencyKey: cashIdempotencyKeyRef.current,
+            expectedStoreId,
+          })
+        : await recordShopkeeperCashPayment({
+            invoiceId,
+            amount: validation.amountDecimal,
+            notes: trimmedNotes.length > 0 ? trimmedNotes : null,
+            idempotencyKey: cashIdempotencyKeyRef.current,
+            expectedStoreId,
+          });
+
+      if (result.status === "saved") {
+        setInvoicePaymentsState({
+          status: "ready",
+          summary: result.summary,
+          requestId: result.requestId,
+        });
+        setShowCashForm(false);
+        setIsConfirmingCash(false);
+        setCashAmountText("");
+        setCashNotesText("");
+        cashIdempotencyKeyRef.current = null;
+        setPaymentActionBanner({
+          tone: "success",
+          message: t("shopkeeperOrderDetails.payments.cashRecordedSuccess", {
+            amount: validation.formattedInr,
+          }),
+        });
+      } else {
+        setCashFormError(result.message);
+        setIsConfirmingCash(false);
+      }
+    } finally {
+      isRecordingCashRef.current = false;
+      setIsRecordingCash(false);
+    }
+  };
+
+  const handleOpenUpiReview = (payment: ShopkeeperPaymentRecord): void => {
+    setReviewingUpiPaymentId(payment.payment_id);
+    setVerifyUpiRefText(payment.reference ?? "");
+    setUpiVerifyError(null);
+    setPaymentActionBanner(null);
+  };
+
+  const handleSubmitUpiDecision = async (
+    payment: ShopkeeperPaymentRecord,
+    decision: "VERIFIED" | "REJECTED",
+  ): Promise<void> => {
+    if (isVerifyingUpiRef.current || isRecordingCashRef.current) {
+      return;
+    }
+
+    let normalizedRef: string | null = null;
+    if (decision === "VERIFIED") {
+      const refCheck = validateUpiReferenceInput(verifyUpiRefText, true);
+      if (!refCheck.valid) {
+        setUpiVerifyError(
+          refCheck.errorCode === "requiredUpiReference"
+            ? t("shopkeeperOrderDetails.payments.errors.utrRequired")
+            : t("shopkeeperOrderDetails.payments.errors.utrInvalid"),
+        );
+        return;
+      }
+      normalizedRef = refCheck.normalized;
+    }
+
+    isVerifyingUpiRef.current = true;
+    setIsVerifyingUpi(true);
+    setUpiVerifyError(null);
+    setPaymentActionBanner(null);
+
+    try {
+      const result = verifyUpiPayment
+        ? await verifyUpiPayment({
+            paymentId: payment.payment_id,
+            decision,
+            upiReference: normalizedRef,
+            expectedStoreId,
+          })
+        : await verifyShopkeeperUpiPayment({
+            paymentId: payment.payment_id,
+            decision,
+            upiReference: normalizedRef,
+            expectedStoreId,
+          });
+
+      if (result.status === "saved") {
+        setInvoicePaymentsState({
+          status: "ready",
+          summary: result.summary,
+          requestId: result.requestId,
+        });
+        setReviewingUpiPaymentId(null);
+        setVerifyUpiRefText("");
+        const amountInr =
+          formatCustomerInrCurrency(payment.amount) ?? `₹${payment.amount}`;
+        setPaymentActionBanner({
+          tone: "success",
+          message:
+            decision === "VERIFIED"
+              ? t("shopkeeperOrderDetails.payments.upiVerifiedSuccess", {
+                  amount: amountInr,
+                })
+              : t("shopkeeperOrderDetails.payments.upiRejectedSuccess", {
+                  amount: amountInr,
+                }),
+        });
+      } else {
+        setUpiVerifyError(result.message);
+      }
+    } finally {
+      isVerifyingUpiRef.current = false;
+      setIsVerifyingUpi(false);
+    }
+  };
+
+  const validateAdjustmentDraft = (
+    currentNetPayable: string,
+  ): { readonly valid: true; readonly amountDecimal: string; readonly reason: string } | { readonly valid: false } => {
+    const trimmedAmt = adjustmentAmountText.trim();
+    const paise = parseMonetaryStringToPaise(trimmedAmt);
+    const netPaise = parseMonetaryStringToPaise(currentNetPayable);
+    if (paise === null || paise <= 0n || paise > 999999999999n) {
+      setAdjustmentFormError(
+        t("shopkeeperOrderDetails.payments.adjustmentAmountInvalidError"),
+      );
+      return { valid: false };
+    }
+    if (adjustmentType === "CREDIT" && netPaise !== null && paise > netPaise) {
+      setAdjustmentFormError(
+        t("shopkeeperOrderDetails.payments.adjustmentCreditExceedsNetError"),
+      );
+      return { valid: false };
+    }
+    const normalizedReason = adjustmentReasonText.trim().replace(/\s+/g, " ");
+    if (normalizedReason.length < 3 || normalizedReason.length > 500) {
+      setAdjustmentFormError(
+        t("shopkeeperOrderDetails.payments.adjustmentReasonRequiredError"),
+      );
+      return { valid: false };
+    }
+    const whole = (paise / 100n).toString();
+    const frac = (paise % 100n).toString().padStart(2, "0");
+    return {
+      valid: true,
+      amountDecimal: `${whole}.${frac}`,
+      reason: normalizedReason,
+    };
+  };
+
+  const handleReviewAdjustment = (currentNetPayable: string): void => {
+    if (isCreatingAdjustmentRef.current) {
+      return;
+    }
+    const validated = validateAdjustmentDraft(currentNetPayable);
+    if (!validated.valid) {
+      return;
+    }
+    setAdjustmentFormError(null);
+    setIsConfirmingAdjustment(true);
+  };
+
+  const handleConfirmIssueAdjustment = async (
+    invoiceId: string,
+    currentNetPayable: string,
+  ): Promise<void> => {
+    if (isCreatingAdjustmentRef.current || isActionBusy) {
+      return;
+    }
+    const validated = validateAdjustmentDraft(currentNetPayable);
+    if (!validated.valid) {
+      setIsConfirmingAdjustment(false);
+      return;
+    }
+
+    if (!adjustmentIdempotencyKeyRef.current) {
+      adjustmentIdempotencyKeyRef.current = `shop-adj-${invoiceId}-${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 8)}`;
+    }
+
+    isCreatingAdjustmentRef.current = true;
+    setIsCreatingAdjustment(true);
+    setAdjustmentFormError(null);
+    setPaymentActionBanner(null);
+
+    try {
+      const result = createInvoiceAdjustment
+        ? await createInvoiceAdjustment({
+            invoiceId,
+            adjustmentType,
+            amount: validated.amountDecimal,
+            reason: validated.reason,
+            idempotencyKey: adjustmentIdempotencyKeyRef.current,
+            expectedStoreId,
+          })
+        : await createShopkeeperInvoiceAdjustment({
+            invoiceId,
+            adjustmentType,
+            amount: validated.amountDecimal,
+            reason: validated.reason,
+            idempotencyKey: adjustmentIdempotencyKeyRef.current,
+            expectedStoreId,
+          });
+
+      if (result.status === "saved") {
+        setInvoicePaymentsState({
+          status: "ready",
+          summary: result.summary,
+          requestId: result.requestId,
+        });
+        setShowAdjustmentForm(false);
+        setIsConfirmingAdjustment(false);
+        setAdjustmentAmountText("");
+        setAdjustmentReasonText("");
+        adjustmentIdempotencyKeyRef.current = null;
+        const amtInr =
+          formatCustomerInrCurrency(result.adjustment.amount) ??
+          `₹${result.adjustment.amount}`;
+        setPaymentActionBanner({
+          tone: "success",
+          message: t("shopkeeperOrderDetails.payments.adjustmentCreatedSuccess", {
+            number: result.adjustment.adjustment_number,
+            amount: amtInr,
+          }),
+        });
+      } else {
+        setAdjustmentFormError(result.message);
+        setIsConfirmingAdjustment(false);
+      }
+    } finally {
+      isCreatingAdjustmentRef.current = false;
+      setIsCreatingAdjustment(false);
+    }
+  };
+
+  const isActionBusy =
+    isSavingReview ||
+    isSavingManualPrice ||
+    isGeneratingInvoice ||
+    isSharingInvoice ||
+    isPreviewingInvoice ||
+    isRecordingCash ||
+    isVerifyingUpi ||
+    isCreatingAdjustment;
   const activeOrder = detailState?.status === "ready" ? detailState.order : null;
   const headerOrderTitle =
     activeOrder?.order_number ?? orderNumber ?? t("shopkeeperOrderDetails.titleFallback");
@@ -1475,6 +2062,951 @@ export function ShopkeeperOrderDetailsScreen({
                     <Text style={styles.readOnlyNoticeText}>
                       {t("shopkeeperOrderDetails.invoice.immutableNotice")}
                     </Text>
+
+                    <Divider spacing="sm" />
+
+                    <View style={styles.shareSectionBlock}>
+                      <SectionHeading
+                        title={t("shopkeeperOrderDetails.invoice.share.sectionTitle")}
+                      />
+                      <Text style={styles.readOnlyNoticeText}>
+                        {t("shopkeeperOrderDetails.invoice.share.sectionSubtitle")}
+                      </Text>
+
+                      <View style={styles.summaryPreviewBox}>
+                        <Text style={styles.fieldLabel}>
+                          {t("shopkeeperOrderDetails.invoice.share.summaryPreviewLabel")}
+                        </Text>
+                        <Text style={styles.summaryPreviewText}>
+                          {buildInvoiceSummaryText(invoiceState.invoice, language)}
+                        </Text>
+                      </View>
+
+                      {shareFeedback ? (
+                        <View
+                          style={[
+                            styles.bannerBox,
+                            shareFeedback.tone === "success"
+                              ? styles.bannerSuccess
+                              : shareFeedback.tone === "warning"
+                                ? styles.bannerWarning
+                                : styles.bannerError,
+                          ]}
+                        >
+                          <Text
+                            style={
+                              shareFeedback.tone === "success"
+                                ? styles.bannerSuccessText
+                                : shareFeedback.tone === "warning"
+                                  ? styles.bannerWarningText
+                                  : styles.bannerErrorText
+                            }
+                          >
+                            {shareFeedback.message}
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      <View style={styles.reviewButtonsGroup}>
+                        <AppButton
+                          label={
+                            isSharingInvoice
+                              ? t("shopkeeperOrderDetails.invoice.share.sharingPdfButton")
+                              : t("shopkeeperOrderDetails.invoice.share.sharePdfButton")
+                          }
+                          variant="primary"
+                          loading={isSharingInvoice}
+                          disabled={isActionBusy}
+                          accessibilityLabel={t(
+                            "shopkeeperOrderDetails.invoice.share.sharePdfA11y",
+                            { invoiceNumber: invoiceState.invoice.invoice_number },
+                          )}
+                          onPress={() => handleShareInvoicePdf(invoiceState.invoice)}
+                        />
+
+                        {shareFeedback?.canRetryPdfShare ? (
+                          <AppButton
+                            label={t("shopkeeperOrderDetails.invoice.share.retryShareButton")}
+                            variant="secondary"
+                            disabled={isActionBusy}
+                            onPress={() => handleShareInvoicePdf(invoiceState.invoice)}
+                          />
+                        ) : null}
+
+                        <AppButton
+                          label={
+                            isPreviewingInvoice
+                              ? t("shopkeeperOrderDetails.invoice.share.previewingPdfButton")
+                              : t("shopkeeperOrderDetails.invoice.share.previewPdfButton")
+                          }
+                          variant="outline"
+                          loading={isPreviewingInvoice}
+                          disabled={isActionBusy}
+                          accessibilityLabel={t(
+                            "shopkeeperOrderDetails.invoice.share.previewPdfA11y",
+                            { invoiceNumber: invoiceState.invoice.invoice_number },
+                          )}
+                          onPress={() => handlePreviewInvoicePdf(invoiceState.invoice)}
+                        />
+
+                        <AppButton
+                          label={t("shopkeeperOrderDetails.invoice.share.shareTextButton")}
+                          variant="outline"
+                          disabled={isActionBusy}
+                          accessibilityLabel={t(
+                            "shopkeeperOrderDetails.invoice.share.shareTextA11y",
+                            { invoiceNumber: invoiceState.invoice.invoice_number },
+                          )}
+                          onPress={() => handleShareInvoiceSummaryText(invoiceState.invoice)}
+                        />
+                      </View>
+                    </View>
+
+                    <Divider spacing="sm" />
+
+                    {/* Phase 51 Cash Recording & Direct UPI Verification Section */}
+                    <View style={styles.shareSectionBlock}>
+                      <View style={styles.sectionHeaderRow}>
+                        <SectionHeading
+                          title={t("shopkeeperOrderDetails.payments.sectionTitle")}
+                        />
+                        {invoicePaymentsState?.status === "ready" ? (
+                          <StatusBadge
+                            label={
+                              invoicePaymentsState.summary.payment_status === "PAID"
+                                ? t("shopkeeperOrderDetails.payments.statusPaidBadge")
+                                : invoicePaymentsState.summary.payment_status ===
+                                    "EXCESS_PAID"
+                                  ? t(
+                                      "shopkeeperOrderDetails.payments.statusExcessPaidBadge",
+                                    )
+                                  : invoicePaymentsState.summary.payment_status ===
+                                      "PARTIALLY_PAID"
+                                    ? t(
+                                        "shopkeeperOrderDetails.payments.statusPartiallyPaidBadge",
+                                      )
+                                    : invoicePaymentsState.summary.payment_status ===
+                                        "PENDING_VERIFICATION"
+                                      ? t(
+                                          "shopkeeperOrderDetails.payments.statusPendingVerificationBadge",
+                                        )
+                                      : t(
+                                          "shopkeeperOrderDetails.payments.statusUnpaidBadge",
+                                        )
+                            }
+                            tone={
+                              invoicePaymentsState.summary.payment_status === "PAID"
+                                ? "success"
+                                : invoicePaymentsState.summary.payment_status ===
+                                    "PARTIALLY_PAID"
+                                  ? "info"
+                                  : "warning"
+                            }
+                            size="sm"
+                          />
+                        ) : null}
+                      </View>
+
+                      {paymentActionBanner ? (
+                        <View
+                          style={[
+                            styles.bannerBox,
+                            paymentActionBanner.tone === "success"
+                              ? styles.bannerSuccess
+                              : styles.bannerError,
+                          ]}
+                        >
+                          <Text
+                            style={
+                              paymentActionBanner.tone === "success"
+                                ? styles.bannerSuccessText
+                                : styles.bannerErrorText
+                            }
+                          >
+                            {paymentActionBanner.message}
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      {isLoadingInvoicePayments && invoicePaymentsState === null ? (
+                        <LoadingIndicator
+                          size="small"
+                          message={t("shopkeeperOrderDetails.payments.loadingMessage")}
+                        />
+                      ) : invoicePaymentsState?.status === "unavailable" ? (
+                        <ErrorState
+                          title={t("shopkeeperOrderDetails.payments.errorTitle")}
+                          message={invoicePaymentsState.message}
+                          retryLabel={t("common.retry")}
+                          retrying={isLoadingInvoicePayments}
+                          onRetry={() =>
+                            runLoadInvoicePayments(invoiceState.invoice.invoice_id)
+                          }
+                        />
+                      ) : invoicePaymentsState?.status === "ready" ? (
+                        <View style={styles.billSummaryBody}>
+                          <View style={styles.detailPairRow}>
+                            <Text style={styles.fieldLabel}>
+                              {t("shopkeeperOrderDetails.payments.originalTotalLabel")}
+                            </Text>
+                            <Text style={styles.fieldValue}>
+                              {formatCustomerInrCurrency(
+                                invoicePaymentsState.summary.original_total,
+                              ) ?? `₹${invoicePaymentsState.summary.original_total}`}
+                            </Text>
+                          </View>
+
+                          {invoicePaymentsState.summary.debit_adjustment_total &&
+                          invoicePaymentsState.summary.debit_adjustment_total !==
+                            "0.00" ? (
+                            <View style={styles.detailPairRow}>
+                              <Text style={styles.fieldLabel}>
+                                {t(
+                                  "shopkeeperOrderDetails.payments.debitAdjustmentTotalLabel",
+                                )}
+                              </Text>
+                              <Text style={styles.fieldValue}>
+                                {formatCustomerInrCurrency(
+                                  invoicePaymentsState.summary.debit_adjustment_total,
+                                ) ??
+                                  `₹${invoicePaymentsState.summary.debit_adjustment_total}`}
+                              </Text>
+                            </View>
+                          ) : null}
+
+                          {invoicePaymentsState.summary.credit_adjustment_total &&
+                          invoicePaymentsState.summary.credit_adjustment_total !==
+                            "0.00" ? (
+                            <View style={styles.detailPairRow}>
+                              <Text style={styles.fieldLabel}>
+                                {t(
+                                  "shopkeeperOrderDetails.payments.creditAdjustmentTotalLabel",
+                                )}
+                              </Text>
+                              <Text style={styles.savedAmountValueText}>
+                                {formatCustomerInrCurrency(
+                                  invoicePaymentsState.summary.credit_adjustment_total,
+                                ) ??
+                                  `₹${invoicePaymentsState.summary.credit_adjustment_total}`}
+                              </Text>
+                            </View>
+                          ) : null}
+
+                          <View style={styles.detailPairRow}>
+                            <Text style={styles.fieldLabel}>
+                              {t("shopkeeperOrderDetails.payments.netPayableLabel")}
+                            </Text>
+                            <Text style={styles.fieldValue}>
+                              {formatCustomerInrCurrency(
+                                invoicePaymentsState.summary.net_payable_total,
+                              ) ?? `₹${invoicePaymentsState.summary.net_payable_total}`}
+                            </Text>
+                          </View>
+
+                          <View style={styles.detailPairRow}>
+                            <Text style={styles.fieldLabel}>
+                              {t("shopkeeperOrderDetails.payments.verifiedPaidLabel")}
+                            </Text>
+                            <Text style={styles.savedAmountValueText}>
+                              {formatCustomerInrCurrency(
+                                invoicePaymentsState.summary.paid_amount,
+                              ) ?? `₹${invoicePaymentsState.summary.paid_amount}`}
+                            </Text>
+                          </View>
+
+                          {invoicePaymentsState.summary.pending_payment_amount !==
+                          "0.00" ? (
+                            <View style={styles.detailPairRow}>
+                              <Text style={styles.fieldLabel}>
+                                {t("shopkeeperOrderDetails.payments.pendingUpiLabel")}
+                              </Text>
+                              <Text style={styles.pendingPriceValueText}>
+                                {formatCustomerInrCurrency(
+                                  invoicePaymentsState.summary.pending_payment_amount,
+                                ) ??
+                                  `₹${invoicePaymentsState.summary.pending_payment_amount}`}
+                              </Text>
+                            </View>
+                          ) : null}
+
+                          <View style={styles.detailPairRow}>
+                            <Text style={styles.fieldLabel}>
+                              {t(
+                                "shopkeeperOrderDetails.payments.outstandingBalanceLabel",
+                              )}
+                            </Text>
+                            <Text style={styles.billSubtotalText}>
+                              {formatCustomerInrCurrency(
+                                invoicePaymentsState.summary.outstanding_amount,
+                              ) ?? `₹${invoicePaymentsState.summary.outstanding_amount}`}
+                            </Text>
+                          </View>
+
+                          {invoicePaymentsState.summary.has_excess_payment ? (
+                            <View style={styles.detailPairRow}>
+                              <Text style={styles.fieldLabel}>
+                                {t("shopkeeperOrderDetails.payments.excessPaidLabel")}
+                              </Text>
+                              <Text style={styles.pendingPriceValueText}>
+                                {formatCustomerInrCurrency(
+                                  invoicePaymentsState.summary.excess_paid_amount,
+                                ) ??
+                                  `₹${invoicePaymentsState.summary.excess_paid_amount}`}
+                              </Text>
+                            </View>
+                          ) : null}
+
+                          <AppButton
+                            label={t("shopkeeperOrderDetails.payments.refreshButton")}
+                            variant="outline"
+                            loading={isLoadingInvoicePayments}
+                            disabled={isActionBusy || isLoadingInvoicePayments}
+                            accessibilityLabel={t(
+                              "shopkeeperOrderDetails.payments.refreshA11y",
+                            )}
+                            onPress={() =>
+                              runLoadInvoicePayments(invoiceState.invoice.invoice_id)
+                            }
+                          />
+
+                          {invoicePaymentsState.summary.has_excess_payment ? (
+                            <View style={[styles.bannerBox, styles.bannerError]}>
+                              <Text style={styles.bannerErrorText}>
+                                {t("shopkeeperOrderDetails.payments.excessPaidWarning", {
+                                  amount:
+                                    formatCustomerInrCurrency(
+                                      invoicePaymentsState.summary.excess_paid_amount,
+                                    ) ??
+                                    `₹${invoicePaymentsState.summary.excess_paid_amount}`,
+                                })}
+                              </Text>
+                            </View>
+                          ) : invoicePaymentsState.summary.outstanding_amount ===
+                            "0.00" ? (
+                            <View style={[styles.bannerBox, styles.bannerSuccess]}>
+                              <Text style={styles.bannerSuccessText}>
+                                {`${t("shopkeeperOrderDetails.payments.fullyPaidTitle")}: ${t("shopkeeperOrderDetails.payments.fullyPaidDesc")}`}
+                              </Text>
+                            </View>
+                          ) : (
+                            <View style={styles.invoiceActionBlock}>
+                              {!showCashForm ? (
+                                <AppButton
+                                  label={t(
+                                    "shopkeeperOrderDetails.payments.recordCashButton",
+                                  )}
+                                  variant="primary"
+                                  disabled={isActionBusy}
+                                  onPress={() => {
+                                    setCashFormError(null);
+                                    setIsConfirmingCash(false);
+                                    setShowCashForm(true);
+                                  }}
+                                />
+                              ) : (
+                                <View style={styles.invoiceConfirmBox}>
+                                  <Text style={styles.invoiceConfirmTitle}>
+                                    {t("shopkeeperOrderDetails.payments.cashFormTitle")}
+                                  </Text>
+
+                                  <AppTextInput
+                                    label={t(
+                                      "shopkeeperOrderDetails.payments.cashAmountLabel",
+                                    )}
+                                    placeholder={t(
+                                      "shopkeeperOrderDetails.payments.cashAmountPlaceholder",
+                                    )}
+                                    helperText={t(
+                                      "shopkeeperOrderDetails.payments.cashAmountHelper",
+                                      {
+                                        maxAmount:
+                                          invoicePaymentsState.summary
+                                            .outstanding_amount,
+                                      },
+                                    )}
+                                    keyboardType="decimal-pad"
+                                    value={cashAmountText}
+                                    onChangeText={(nextVal) => {
+                                      setCashAmountText(nextVal);
+                                      setCashFormError(null);
+                                      setIsConfirmingCash(false);
+                                      cashIdempotencyKeyRef.current = null;
+                                    }}
+                                    required
+                                  />
+
+                                  <AppButton
+                                    label={t(
+                                      "shopkeeperOrderDetails.payments.fillRemainingButton",
+                                      {
+                                        amount:
+                                          invoicePaymentsState.summary
+                                            .outstanding_amount,
+                                      },
+                                    )}
+                                    variant="outline"
+                                    disabled={isRecordingCash}
+                                    onPress={() => {
+                                      setCashAmountText(
+                                        invoicePaymentsState.summary.outstanding_amount,
+                                      );
+                                      setCashFormError(null);
+                                      setIsConfirmingCash(false);
+                                      cashIdempotencyKeyRef.current = null;
+                                    }}
+                                  />
+
+                                  <AppTextInput
+                                    label={t(
+                                      "shopkeeperOrderDetails.payments.cashNotesLabel",
+                                    )}
+                                    placeholder={t(
+                                      "shopkeeperOrderDetails.payments.cashNotesPlaceholder",
+                                    )}
+                                    value={cashNotesText}
+                                    onChangeText={(nextNote) => {
+                                      setCashNotesText(nextNote);
+                                      cashIdempotencyKeyRef.current = null;
+                                    }}
+                                  />
+
+                                  {cashFormError ? (
+                                    <View style={[styles.bannerBox, styles.bannerError]}>
+                                      <Text style={styles.bannerErrorText}>
+                                        {cashFormError}
+                                      </Text>
+                                    </View>
+                                  ) : null}
+
+                                  {!isConfirmingCash ? (
+                                    <View style={styles.reviewButtonsGroup}>
+                                      <AppButton
+                                        label={t(
+                                          "shopkeeperOrderDetails.payments.cashReviewButton",
+                                        )}
+                                        variant="primary"
+                                        disabled={isRecordingCash}
+                                        onPress={() =>
+                                          handleReviewCashEntry(
+                                            invoicePaymentsState.summary
+                                              .outstanding_amount,
+                                          )
+                                        }
+                                      />
+                                      <AppButton
+                                        label={t(
+                                          "shopkeeperOrderDetails.payments.cancelButton",
+                                        )}
+                                        variant="outline"
+                                        disabled={isRecordingCash}
+                                        onPress={() => {
+                                          setShowCashForm(false);
+                                          setIsConfirmingCash(false);
+                                          setCashFormError(null);
+                                        }}
+                                      />
+                                    </View>
+                                  ) : (
+                                    <View style={styles.billAttentionBox}>
+                                      <Text style={styles.invoiceConfirmTitle}>
+                                        {t(
+                                          "shopkeeperOrderDetails.payments.cashConfirmTitle",
+                                        )}
+                                      </Text>
+                                      <Text style={styles.billProgressText}>
+                                        {t(
+                                          "shopkeeperOrderDetails.payments.cashConfirmSummary",
+                                          {
+                                            amount:
+                                              formatCustomerInrCurrency(cashAmountText) ??
+                                              `₹${cashAmountText}`,
+                                            invoiceNumber:
+                                              invoiceState.invoice.invoice_number,
+                                          },
+                                        )}
+                                      </Text>
+                                      <View style={styles.reviewButtonsGroup}>
+                                        <AppButton
+                                          label={
+                                            isRecordingCash
+                                              ? t(
+                                                  "shopkeeperOrderDetails.payments.recordingCashButton",
+                                                )
+                                              : t(
+                                                  "shopkeeperOrderDetails.payments.cashConfirmButton",
+                                                )
+                                          }
+                                          variant="primary"
+                                          loading={isRecordingCash}
+                                          disabled={isRecordingCash}
+                                          onPress={() =>
+                                            handleConfirmRecordCash(
+                                              invoiceState.invoice.invoice_id,
+                                              invoicePaymentsState.summary
+                                                .outstanding_amount,
+                                            )
+                                          }
+                                        />
+                                        <AppButton
+                                          label={t(
+                                            "shopkeeperOrderDetails.payments.cancelButton",
+                                          )}
+                                          variant="outline"
+                                          disabled={isRecordingCash}
+                                          onPress={() => setIsConfirmingCash(false)}
+                                        />
+                                      </View>
+                                    </View>
+                                  )}
+                                </View>
+                              )}
+                            </View>
+                          )}
+
+                          <Divider spacing="sm" />
+
+                          <Text style={styles.fieldLabel}>
+                            {t("shopkeeperOrderDetails.payments.historyHeading", {
+                              count: invoicePaymentsState.summary.payments.length,
+                            })}
+                          </Text>
+
+                          {invoicePaymentsState.summary.payments.length === 0 ? (
+                            <Text style={styles.readOnlyNoticeText}>
+                              {t("shopkeeperOrderDetails.payments.emptyHistoryText")}
+                            </Text>
+                          ) : (
+                            <View style={styles.itemsList}>
+                              {invoicePaymentsState.summary.payments.map((payRow) => {
+                                const payInr =
+                                  formatCustomerInrCurrency(payRow.amount) ??
+                                  `₹${payRow.amount}`;
+                                const isReviewingThisUpi =
+                                  reviewingUpiPaymentId === payRow.payment_id;
+                                const statusLabel =
+                                  payRow.verification_status === "VERIFIED"
+                                    ? t(
+                                        "shopkeeperOrderDetails.payments.statusVerifiedBadge",
+                                      )
+                                    : payRow.verification_status === "PENDING"
+                                      ? t(
+                                          "shopkeeperOrderDetails.payments.statusPendingBadge",
+                                        )
+                                      : payRow.verification_status === "REJECTED"
+                                        ? t(
+                                            "shopkeeperOrderDetails.payments.statusRejectedBadge",
+                                          )
+                                        : t(
+                                            "shopkeeperOrderDetails.payments.statusFailedBadge",
+                                          );
+                                const modeLabel =
+                                  payRow.payment_mode === "CASH"
+                                    ? t("shopkeeperOrderDetails.payments.modeCashBadge")
+                                    : payRow.payment_mode === "UPI"
+                                      ? t("shopkeeperOrderDetails.payments.modeUpiBadge")
+                                      : t(
+                                          "shopkeeperOrderDetails.payments.modeRazorpayBadge",
+                                        );
+
+                                return (
+                                  <View
+                                    key={payRow.payment_id}
+                                    style={styles.summaryPreviewBox}
+                                  >
+                                    <View style={styles.sectionHeaderRow}>
+                                      <Text style={styles.fieldValue}>
+                                        {`${modeLabel} • ${payInr}`}
+                                      </Text>
+                                      <StatusBadge
+                                        label={statusLabel}
+                                        tone={
+                                          payRow.verification_status === "VERIFIED"
+                                            ? "success"
+                                            : payRow.verification_status === "PENDING"
+                                              ? "warning"
+                                              : "neutral"
+                                        }
+                                        size="sm"
+                                      />
+                                    </View>
+                                    <Text style={styles.unitHelperText}>
+                                      {formatOrderTimestampLabel(payRow.created_at)}
+                                    </Text>
+                                    {payRow.reference ? (
+                                      <Text style={styles.unitHelperText}>
+                                        {`${t("shopkeeperOrderDetails.payments.referenceLabel")}: ${payRow.reference}`}
+                                      </Text>
+                                    ) : null}
+
+                                    {payRow.payment_mode === "UPI" &&
+                                    payRow.verification_status === "PENDING" ? (
+                                      <View style={styles.invoiceActionBlock}>
+                                        {!isReviewingThisUpi ? (
+                                          <AppButton
+                                            label={t(
+                                              "shopkeeperOrderDetails.payments.reviewUpiButton",
+                                            )}
+                                            variant="secondary"
+                                            disabled={isActionBusy}
+                                            onPress={() => handleOpenUpiReview(payRow)}
+                                          />
+                                        ) : (
+                                          <View style={styles.invoiceConfirmBox}>
+                                            <Text style={styles.invoiceConfirmTitle}>
+                                              {t(
+                                                "shopkeeperOrderDetails.payments.verifyUpiCardTitle",
+                                              )}
+                                            </Text>
+                                            <Text style={styles.readOnlyNoticeText}>
+                                              {t(
+                                                "shopkeeperOrderDetails.payments.verifyUpiWarning",
+                                                { amount: payInr },
+                                              )}
+                                            </Text>
+                                            <AppTextInput
+                                              label={t(
+                                                "shopkeeperOrderDetails.payments.verifyUpiRefLabel",
+                                              )}
+                                              placeholder={t(
+                                                "shopkeeperOrderDetails.payments.verifyUpiRefPlaceholder",
+                                              )}
+                                              value={verifyUpiRefText}
+                                              onChangeText={(nextRef) => {
+                                                setVerifyUpiRefText(nextRef);
+                                                setUpiVerifyError(null);
+                                              }}
+                                              required
+                                            />
+                                            {upiVerifyError ? (
+                                              <View
+                                                style={[
+                                                  styles.bannerBox,
+                                                  styles.bannerError,
+                                                ]}
+                                              >
+                                                <Text style={styles.bannerErrorText}>
+                                                  {upiVerifyError}
+                                                </Text>
+                                              </View>
+                                            ) : null}
+                                            <View style={styles.reviewButtonsGroup}>
+                                              <AppButton
+                                                label={
+                                                  isVerifyingUpi
+                                                    ? t(
+                                                        "shopkeeperOrderDetails.payments.verifyingUpiButton",
+                                                      )
+                                                    : t(
+                                                        "shopkeeperOrderDetails.payments.confirmVerifyUpiButton",
+                                                      )
+                                                }
+                                                variant="primary"
+                                                loading={isVerifyingUpi}
+                                                disabled={isVerifyingUpi}
+                                                onPress={() =>
+                                                  handleSubmitUpiDecision(
+                                                    payRow,
+                                                    "VERIFIED",
+                                                  )
+                                                }
+                                              />
+                                              <AppButton
+                                                label={
+                                                  isVerifyingUpi
+                                                    ? t(
+                                                        "shopkeeperOrderDetails.payments.rejectingUpiButton",
+                                                      )
+                                                    : t(
+                                                        "shopkeeperOrderDetails.payments.rejectUpiButton",
+                                                      )
+                                                }
+                                                variant="outline"
+                                                disabled={isVerifyingUpi}
+                                                onPress={() =>
+                                                  handleSubmitUpiDecision(
+                                                    payRow,
+                                                    "REJECTED",
+                                                  )
+                                                }
+                                              />
+                                              <AppButton
+                                                label={t(
+                                                  "shopkeeperOrderDetails.payments.cancelButton",
+                                                )}
+                                                variant="outline"
+                                                disabled={isVerifyingUpi}
+                                                onPress={() => {
+                                                  setReviewingUpiPaymentId(null);
+                                                  setUpiVerifyError(null);
+                                                }}
+                                              />
+                                            </View>
+                                          </View>
+                                        )}
+                                      </View>
+                                    ) : null}
+                                  </View>
+                                );
+                              })}
+                            </View>
+                          )}
+
+                          <Divider spacing="sm" />
+
+                          {/* Post-Invoice Credit / Debit Adjustments (Phase 53) */}
+                          <View style={styles.invoiceActionBlock}>
+                            {!showAdjustmentForm ? (
+                              <AppButton
+                                label={t(
+                                  "shopkeeperOrderDetails.payments.issueAdjustmentButton",
+                                )}
+                                variant="outline"
+                                disabled={isActionBusy}
+                                onPress={() => {
+                                  setAdjustmentFormError(null);
+                                  setIsConfirmingAdjustment(false);
+                                  setShowAdjustmentForm(true);
+                                }}
+                              />
+                            ) : (
+                              <View style={styles.invoiceConfirmBox}>
+                                <Text style={styles.invoiceConfirmTitle}>
+                                  {t(
+                                    "shopkeeperOrderDetails.payments.adjustmentFormTitle",
+                                  )}
+                                </Text>
+
+                                <Text style={styles.fieldLabel}>
+                                  {t(
+                                    "shopkeeperOrderDetails.payments.adjustmentTypeLabel",
+                                  )}
+                                </Text>
+                                <View style={styles.reviewButtonsGroup}>
+                                  <AppButton
+                                    label={t(
+                                      "shopkeeperOrderDetails.payments.adjustmentTypeCreditOption",
+                                    )}
+                                    variant={
+                                      adjustmentType === "CREDIT"
+                                        ? "primary"
+                                        : "outline"
+                                    }
+                                    disabled={isCreatingAdjustment}
+                                    onPress={() => {
+                                      setAdjustmentType("CREDIT");
+                                      setAdjustmentFormError(null);
+                                      setIsConfirmingAdjustment(false);
+                                      adjustmentIdempotencyKeyRef.current = null;
+                                    }}
+                                  />
+                                  <AppButton
+                                    label={t(
+                                      "shopkeeperOrderDetails.payments.adjustmentTypeDebitOption",
+                                    )}
+                                    variant={
+                                      adjustmentType === "DEBIT"
+                                        ? "primary"
+                                        : "outline"
+                                    }
+                                    disabled={isCreatingAdjustment}
+                                    onPress={() => {
+                                      setAdjustmentType("DEBIT");
+                                      setAdjustmentFormError(null);
+                                      setIsConfirmingAdjustment(false);
+                                      adjustmentIdempotencyKeyRef.current = null;
+                                    }}
+                                  />
+                                </View>
+
+                                <AppTextInput
+                                  label={t(
+                                    "shopkeeperOrderDetails.payments.adjustmentAmountLabel",
+                                  )}
+                                  placeholder={t(
+                                    "shopkeeperOrderDetails.payments.adjustmentAmountPlaceholder",
+                                  )}
+                                  keyboardType="decimal-pad"
+                                  value={adjustmentAmountText}
+                                  onChangeText={(nextAmt) => {
+                                    setAdjustmentAmountText(nextAmt);
+                                    setAdjustmentFormError(null);
+                                    setIsConfirmingAdjustment(false);
+                                    adjustmentIdempotencyKeyRef.current = null;
+                                  }}
+                                  required
+                                />
+
+                                <AppTextInput
+                                  label={t(
+                                    "shopkeeperOrderDetails.payments.adjustmentReasonLabel",
+                                  )}
+                                  placeholder={t(
+                                    "shopkeeperOrderDetails.payments.adjustmentReasonPlaceholder",
+                                  )}
+                                  value={adjustmentReasonText}
+                                  onChangeText={(nextReason) => {
+                                    setAdjustmentReasonText(nextReason);
+                                    setAdjustmentFormError(null);
+                                    setIsConfirmingAdjustment(false);
+                                    adjustmentIdempotencyKeyRef.current = null;
+                                  }}
+                                  required
+                                />
+
+                                {adjustmentFormError ? (
+                                  <View style={[styles.bannerBox, styles.bannerError]}>
+                                    <Text style={styles.bannerErrorText}>
+                                      {adjustmentFormError}
+                                    </Text>
+                                  </View>
+                                ) : null}
+
+                                {!isConfirmingAdjustment ? (
+                                  <View style={styles.reviewButtonsGroup}>
+                                    <AppButton
+                                      label={t(
+                                        "shopkeeperOrderDetails.payments.adjustmentReviewButton",
+                                      )}
+                                      variant="primary"
+                                      disabled={isCreatingAdjustment}
+                                      onPress={() =>
+                                        handleReviewAdjustment(
+                                          invoicePaymentsState.summary.net_payable_total,
+                                        )
+                                      }
+                                    />
+                                    <AppButton
+                                      label={t(
+                                        "shopkeeperOrderDetails.payments.cancelButton",
+                                      )}
+                                      variant="outline"
+                                      disabled={isCreatingAdjustment}
+                                      onPress={() => {
+                                        setShowAdjustmentForm(false);
+                                        setIsConfirmingAdjustment(false);
+                                        setAdjustmentFormError(null);
+                                      }}
+                                    />
+                                  </View>
+                                ) : (
+                                  <View style={styles.invoiceConfirmBox}>
+                                    <Text style={styles.invoiceConfirmTitle}>
+                                      {t(
+                                        "shopkeeperOrderDetails.payments.adjustmentConfirmTitle",
+                                      )}
+                                    </Text>
+                                    <Text style={styles.readOnlyNoticeText}>
+                                      {t(
+                                        "shopkeeperOrderDetails.payments.adjustmentConfirmSummary",
+                                        {
+                                          type: adjustmentType,
+                                          amount:
+                                            formatCustomerInrCurrency(
+                                              adjustmentAmountText.trim(),
+                                            ) ?? `₹${adjustmentAmountText.trim()}`,
+                                          invoiceNumber:
+                                            invoiceState.invoice.invoice_number,
+                                        },
+                                      )}
+                                    </Text>
+                                    <View style={styles.reviewButtonsGroup}>
+                                      <AppButton
+                                        label={
+                                          isCreatingAdjustment
+                                            ? t(
+                                                "shopkeeperOrderDetails.payments.issuingAdjustmentButton",
+                                              )
+                                            : t(
+                                                "shopkeeperOrderDetails.payments.adjustmentConfirmButton",
+                                              )
+                                        }
+                                        variant="primary"
+                                        loading={isCreatingAdjustment}
+                                        disabled={isCreatingAdjustment}
+                                        onPress={() =>
+                                          handleConfirmIssueAdjustment(
+                                            invoiceState.invoice.invoice_id,
+                                            invoicePaymentsState.summary
+                                              .net_payable_total,
+                                          )
+                                        }
+                                      />
+                                      <AppButton
+                                        label={t(
+                                          "shopkeeperOrderDetails.payments.cancelButton",
+                                        )}
+                                        variant="outline"
+                                        disabled={isCreatingAdjustment}
+                                        onPress={() =>
+                                          setIsConfirmingAdjustment(false)
+                                        }
+                                      />
+                                    </View>
+                                  </View>
+                                )}
+                              </View>
+                            )}
+                          </View>
+
+                          <Text style={styles.fieldLabel}>
+                            {t("shopkeeperOrderDetails.payments.adjustmentsHeading", {
+                              count: (invoicePaymentsState.summary.adjustments ?? []).length,
+                            })}
+                          </Text>
+
+                          {(invoicePaymentsState.summary.adjustments ?? []).length ===
+                          0 ? (
+                            <Text style={styles.readOnlyNoticeText}>
+                              {t("shopkeeperOrderDetails.payments.emptyAdjustmentsText")}
+                            </Text>
+                          ) : (
+                            <View style={styles.itemsList}>
+                              {(invoicePaymentsState.summary.adjustments ?? []).map(
+                                (adj) => {
+                                const adjInr =
+                                  formatCustomerInrCurrency(adj.amount) ??
+                                  `₹${adj.amount}`;
+                                return (
+                                  <View
+                                    key={adj.adjustment_id}
+                                    style={styles.summaryPreviewBox}
+                                  >
+                                    <View style={styles.sectionHeaderRow}>
+                                      <Text style={styles.fieldValue}>
+                                        {`${adj.adjustment_number} • ${adjInr}`}
+                                      </Text>
+                                      <StatusBadge
+                                        label={
+                                          adj.adjustment_type === "CREDIT"
+                                            ? t(
+                                                "shopkeeperOrderDetails.payments.adjustmentTypeCreditBadge",
+                                              )
+                                            : t(
+                                                "shopkeeperOrderDetails.payments.adjustmentTypeDebitBadge",
+                                              )
+                                        }
+                                        tone={
+                                          adj.adjustment_type === "CREDIT"
+                                            ? "info"
+                                            : "warning"
+                                        }
+                                        size="sm"
+                                      />
+                                    </View>
+                                    <Text style={styles.unitHelperText}>
+                                      {adj.reason}
+                                    </Text>
+                                    <Text style={styles.unitHelperText}>
+                                      {formatOrderTimestampLabel(adj.created_at)}
+                                    </Text>
+                                  </View>
+                                );
+                              })}
+                            </View>
+                          )}
+                        </View>
+                      ) : null}
+                    </View>
                   </View>
                 ) : null}
               </AppCard>
@@ -1559,6 +3091,10 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.surface,
     borderColor: theme.colors.error,
   },
+  bannerWarning: {
+    backgroundColor: theme.colors.surface,
+    borderColor: theme.colors.warning,
+  },
   bannerSuccessText: {
     ...theme.typography.caption,
     color: theme.colors.success,
@@ -1567,6 +3103,11 @@ const styles = StyleSheet.create({
   bannerErrorText: {
     ...theme.typography.caption,
     color: theme.colors.error,
+    fontWeight: "600",
+  },
+  bannerWarningText: {
+    ...theme.typography.caption,
+    color: theme.colors.warning,
     fontWeight: "600",
   },
   detailsBody: {
@@ -1786,5 +3327,21 @@ const styles = StyleSheet.create({
   readOnlyNoticeText: {
     ...theme.typography.caption,
     color: theme.colors.textSecondary,
+  },
+  shareSectionBlock: {
+    gap: theme.spacing.xs,
+  },
+  summaryPreviewBox: {
+    padding: theme.spacing.sm,
+    borderRadius: theme.radii.sm,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.background,
+    gap: theme.spacing.xxs,
+  },
+  summaryPreviewText: {
+    ...theme.typography.caption,
+    color: theme.colors.text,
+    lineHeight: 18,
   },
 });

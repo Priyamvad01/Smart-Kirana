@@ -454,7 +454,7 @@ test("CustomerDashboardScreen renders real customer greeting and store info when
       "CustomerShoppingList",
       "CustomerSavedLists",
       "CustomerOrdersPlaceholder",
-      "CustomerRoutePlaceholder",
+      "CustomerUdhaar",
     ],
   );
   assert.ok(
@@ -727,7 +727,7 @@ test("CustomerDashboardScreen switches live to Hindi (Devanagari) while keeping 
           "CustomerShoppingList",
           "CustomerSavedLists",
           "CustomerOrdersPlaceholder",
-          "CustomerRoutePlaceholder",
+          "CustomerUdhaar",
         ],
       );
     } finally {

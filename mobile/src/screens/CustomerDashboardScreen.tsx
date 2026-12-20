@@ -9,16 +9,20 @@ import {
   ErrorState,
   LanguageSelector,
   LoadingIndicator,
+  NotificationPermissionBanner,
   ScreenContainer,
   SectionHeading,
   StatusBadge,
+  UnreadNotificationBadge,
 } from "@/components";
+import { useNotificationCenterOptional } from "@/contexts";
 import { useShoppingList, useTranslation } from "@/hooks";
 import type { TranslateFn } from "@/localization";
 import type { CustomerTabScreenProps } from "@/navigation";
 import {
   buildStoreInformationDisplay,
   loadCustomerDashboardProfile,
+  loadUnreadNotificationCount,
   type CustomerDashboardLoadResult,
   type CustomerDashboardProfile,
 } from "@/services";
@@ -34,7 +38,7 @@ export type CustomerFeatureTarget =
     }
   | {
       readonly kind: "stack";
-      readonly screen: "CustomerSavedLists";
+      readonly screen: "CustomerSavedLists" | "CustomerUdhaar";
     }
   | { readonly kind: "stack"; readonly screen: "CustomerRoutePlaceholder"; readonly sectionTitle: string };
 
@@ -123,12 +127,11 @@ export const CUSTOMER_DASHBOARD_FEATURES: ReadonlyArray<CustomerDashboardFeature
     titleEn: "Bills, Payments & Udhaar",
     titleHi: "बिल, भुगतान और उधार खाता",
     description: "Track generated invoices, Cash/UPI/Razorpay payments, and balance.",
-    statusLabel: "Phase 50+",
+    statusLabel: "Phase 54+",
     actionLabel: "View Ledger",
     target: {
       kind: "stack",
-      screen: "CustomerRoutePlaceholder",
-      sectionTitle: "Bills, Payments & Udhaar (बिल और उधार)",
+      screen: "CustomerUdhaar",
     },
   },
 ];
@@ -160,7 +163,13 @@ export function navigateToCustomerFeature(
     navigation.navigate("CustomerSavedLists");
     return;
   }
-  navigation.navigate(target.screen, { sectionTitle: target.sectionTitle });
+  if (target.screen === "CustomerUdhaar") {
+    navigation.navigate("CustomerUdhaar");
+    return;
+  }
+  if (target.screen === "CustomerRoutePlaceholder") {
+    navigation.navigate("CustomerRoutePlaceholder", { sectionTitle: target.sectionTitle });
+  }
 }
 
 function formatLanguageLabel(
@@ -249,8 +258,7 @@ function getLocalizedCustomerFeatures(
       actionLabel: t("customerDashboard.features.udhaar.actionLabel"),
       target: {
         kind: "stack",
-        screen: "CustomerRoutePlaceholder",
-        sectionTitle: t("customerDashboard.features.udhaar.routeTitle"),
+        screen: "CustomerUdhaar",
       },
     },
   ];
@@ -268,9 +276,11 @@ export function CustomerDashboardScreen({
   const responsive = useResponsiveLayout();
   const { language, t } = useTranslation();
   const shoppingList = useShoppingList();
+  const notificationCenter = useNotificationCenterOptional();
   const [dashboardState, setDashboardState] = useState<CustomerDashboardLoadResult | null>(
     initialState ?? null,
   );
+  const [localUnreadCount, setLocalUnreadCount] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(initialState === undefined);
   const inFlightRef = useRef<boolean>(false);
   const activeControllerRef = useRef<AbortController | null>(null);
@@ -330,6 +340,39 @@ export function CustomerDashboardScreen({
 
   const activeProfile =
     dashboardState?.status === "ready" ? dashboardState.profile : null;
+
+  useEffect(() => {
+    if (!activeProfile || initialState !== undefined) {
+      return;
+    }
+    const controller = new AbortController();
+    void (async () => {
+      const countResult = await loadUnreadNotificationCount({
+        role: "CUSTOMER",
+        expectedStoreId: activeProfile.store_id,
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted && countResult.status === "ready") {
+        setLocalUnreadCount(countResult.unreadCount);
+        notificationCenter?.setUnreadCountFromServer({
+          role: "CUSTOMER",
+          storeId: countResult.storeId,
+          unreadCount: countResult.unreadCount,
+        });
+      }
+    })();
+
+    return () => {
+      controller.abort();
+    };
+  }, [activeProfile, initialState, notificationCenter]);
+
+  const effectiveUnreadCount =
+    activeProfile &&
+    notificationCenter?.activeRole === "CUSTOMER" &&
+    notificationCenter.activeStoreId === activeProfile.store_id
+      ? notificationCenter.unreadCount
+      : localUnreadCount;
   const scopedListCount = shoppingList.getStoreItemCount(
     activeProfile?.store_id,
     activeProfile?.customer_id,
@@ -409,6 +452,36 @@ export function CustomerDashboardScreen({
         <AppCard style={styles.sectionCard}>
           <LanguageSelector compact />
         </AppCard>
+
+        {activeProfile ? (
+          <View style={styles.sectionBlock}>
+            <AppCard style={styles.sectionCard}>
+              <View style={styles.badgeRow}>
+                <StatusBadge
+                  label={t("notificationCenter.title")}
+                  tone={effectiveUnreadCount > 0 ? "info" : "neutral"}
+                  size="sm"
+                />
+                <UnreadNotificationBadge
+                  testID="customer-notifications-badge"
+                  unreadCount={effectiveUnreadCount}
+                  compact
+                  onPress={() =>
+                    navigation.navigate("CustomerNotifications", {
+                      expectedStoreId: activeProfile.store_id,
+                    })
+                  }
+                />
+              </View>
+            </AppCard>
+
+            <NotificationPermissionBanner
+              role="CUSTOMER"
+              userId={activeProfile.user_id}
+              storeId={activeProfile.store_id}
+            />
+          </View>
+        ) : null}
 
         {/* Verified Store Information Section */}
         <SectionHeading
@@ -588,6 +661,23 @@ export function CustomerDashboardScreen({
                   </AppCard>
                 ))}
               </View>
+              {sectionGroup.id === "orders-account" ? (
+                <View style={styles.featureActionRow}>
+                  <AppButton
+                    label={t("paymentHistory.customer.navButton")}
+                    variant="secondary"
+                    accessibilityLabel={t("paymentHistory.customer.navA11y")}
+                    onPress={() =>
+                      navigation.navigate("CustomerPaymentHistory", {
+                        expectedStoreId:
+                          dashboardState?.status === "ready"
+                            ? dashboardState.profile.store.store_id
+                            : undefined,
+                      })
+                    }
+                  />
+                </View>
+              ) : null}
             </View>
           );
         })}

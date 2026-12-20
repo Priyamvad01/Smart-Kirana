@@ -2,7 +2,11 @@ import { StatusBar } from "expo-status-bar";
 import React from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
-import { LanguageProvider, ShoppingListProvider } from "@/contexts";
+import {
+  LanguageProvider,
+  NotificationCenterProvider,
+  ShoppingListProvider,
+} from "@/contexts";
 import { RootNavigator } from "@/navigation";
 
 export default function App(): React.JSX.Element {
@@ -10,7 +14,9 @@ export default function App(): React.JSX.Element {
     <SafeAreaProvider>
       <LanguageProvider>
         <ShoppingListProvider>
-          <RootNavigator />
+          <NotificationCenterProvider>
+            <RootNavigator />
+          </NotificationCenterProvider>
         </ShoppingListProvider>
         <StatusBar style="dark" />
       </LanguageProvider>

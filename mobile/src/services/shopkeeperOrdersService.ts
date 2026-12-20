@@ -13,8 +13,11 @@ import {
 } from "@/services/shopkeeperCatalogService";
 import { createNullTokenProvider, type TokenProvider } from "@/services/tokenProvider";
 import type { PaginationMeta } from "@/types";
+import { normalizeMonetaryDecimalString } from "@/utils";
 
 export const SHOPKEEPER_ORDERS_ENDPOINT_PATH = "/shopkeeper/orders";
+export const SHOPKEEPER_INVOICES_ENDPOINT_PATH = "/shopkeeper/invoices";
+export const SHOPKEEPER_PAYMENTS_ENDPOINT_PATH = "/shopkeeper/payments";
 export const DEFAULT_SHOPKEEPER_ORDERS_PAGE_SIZE = 20;
 
 const SHORT_MONTHS = [
@@ -51,6 +54,190 @@ export interface LoadShopkeeperOrdersOptions {
 }
 
 export type ShopkeeperOrdersUnavailableKind = ShopkeeperApiUnavailableKind;
+
+export type ShopkeeperPaymentMode = "CASH" | "UPI" | "RAZORPAY";
+export type ShopkeeperPaymentVerificationStatus =
+  | "PENDING"
+  | "VERIFIED"
+  | "FAILED"
+  | "REJECTED";
+export type ShopkeeperInvoicePaymentStatus =
+  | "UNPAID"
+  | "PARTIALLY_PAID"
+  | "PAID"
+  | "PENDING_VERIFICATION"
+  | "EXCESS_PAID";
+
+export interface ShopkeeperInvoiceAdjustment {
+  readonly adjustment_id: string;
+  readonly invoice_id: string;
+  readonly store_id: string;
+  readonly adjustment_number: string;
+  readonly adjustment_type: "CREDIT" | "DEBIT";
+  readonly amount: string;
+  readonly reason: string;
+  readonly is_walkin_cash_generic: boolean;
+  readonly created_by_user_id: string;
+  readonly created_at: string;
+}
+
+export interface ShopkeeperPaymentRecord {
+  readonly payment_id: string;
+  readonly invoice_id: string;
+  readonly customer_id: string;
+  readonly store_id: string;
+  readonly payment_mode: ShopkeeperPaymentMode;
+  readonly amount: string;
+  readonly verification_status: ShopkeeperPaymentVerificationStatus;
+  readonly reference: string | null;
+  readonly recorded_by_user_id: string;
+  readonly verified_by_user_id: string | null;
+  readonly verified_at: string | null;
+  readonly created_at: string;
+}
+
+export interface ShopkeeperInvoicePaymentsSummary {
+  readonly invoice_id: string;
+  readonly invoice_number: string;
+  readonly invoice_source: "APP_ORDER" | "WALKIN_POS";
+  readonly store_id: string;
+  readonly order_id: string | null;
+  readonly order_number: string | null;
+  readonly currency: "INR";
+  readonly is_walkin_cash_generic: boolean;
+  readonly original_total: string;
+  readonly debit_adjustment_total: string;
+  readonly credit_adjustment_total: string;
+  readonly net_payable_total: string;
+  readonly paid_amount: string;
+  readonly pending_payment_amount: string;
+  readonly outstanding_amount: string;
+  readonly excess_paid_amount: string;
+  readonly has_excess_payment: boolean;
+  readonly payment_status: ShopkeeperInvoicePaymentStatus;
+  readonly is_immutable: boolean;
+  readonly adjustments: ReadonlyArray<ShopkeeperInvoiceAdjustment>;
+  readonly payments: ReadonlyArray<ShopkeeperPaymentRecord>;
+}
+
+export interface CreateShopkeeperInvoiceAdjustmentOptions {
+  readonly invoiceId: string;
+  readonly adjustmentType: "CREDIT" | "DEBIT";
+  readonly amount: string;
+  readonly reason: string;
+  readonly idempotencyKey?: string;
+  readonly expectedStoreId?: string;
+  readonly client?: ApiClient;
+  readonly tokenProvider?: TokenProvider;
+  readonly signal?: AbortSignal;
+}
+
+export type ShopkeeperInvoiceAdjustmentCreateResult =
+  | {
+      readonly status: "saved";
+      readonly adjustment: ShopkeeperInvoiceAdjustment;
+      readonly summary: ShopkeeperInvoicePaymentsSummary;
+      readonly requestId: string | null;
+    }
+  | {
+      readonly status: "rejected";
+      readonly reason: "validation" | "conflict" | "not_found";
+      readonly errorCode: string | null;
+      readonly message: string;
+      readonly requestId: string | null;
+    }
+  | {
+      readonly status: "unauthenticated";
+      readonly reason: "missing_token" | "unauthorized" | "forbidden";
+      readonly message: string;
+      readonly requestId: string | null;
+    }
+  | {
+      readonly status: "unavailable";
+      readonly errorKind: ShopkeeperOrdersUnavailableKind;
+      readonly message: string;
+      readonly requestId: string | null;
+    };
+
+export interface LoadShopkeeperInvoicePaymentsOptions {
+  readonly invoiceId: string;
+  readonly expectedStoreId?: string;
+  readonly client?: ApiClient;
+  readonly tokenProvider?: TokenProvider;
+  readonly signal?: AbortSignal;
+}
+
+export interface RecordShopkeeperCashPaymentOptions {
+  readonly invoiceId: string;
+  readonly amount: string;
+  readonly notes?: string | null;
+  readonly idempotencyKey?: string;
+  readonly expectedStoreId?: string;
+  readonly client?: ApiClient;
+  readonly tokenProvider?: TokenProvider;
+  readonly signal?: AbortSignal;
+}
+
+export interface VerifyShopkeeperUpiPaymentOptions {
+  readonly paymentId: string;
+  readonly decision: "VERIFIED" | "REJECTED";
+  readonly upiReference?: string | null;
+  readonly expectedStoreId?: string;
+  readonly client?: ApiClient;
+  readonly tokenProvider?: TokenProvider;
+  readonly signal?: AbortSignal;
+}
+
+export type ShopkeeperInvoicePaymentsLoadResult =
+  | {
+      readonly status: "ready";
+      readonly summary: ShopkeeperInvoicePaymentsSummary;
+      readonly requestId: string | null;
+    }
+  | {
+      readonly status: "not_found";
+      readonly message: string;
+      readonly requestId: string | null;
+    }
+  | {
+      readonly status: "unauthenticated";
+      readonly reason: "missing_token" | "unauthorized" | "forbidden";
+      readonly message: string;
+      readonly requestId: string | null;
+    }
+  | {
+      readonly status: "unavailable";
+      readonly errorKind: ShopkeeperOrdersUnavailableKind;
+      readonly message: string;
+      readonly requestId: string | null;
+    };
+
+export type ShopkeeperPaymentMutationResult =
+  | {
+      readonly status: "saved";
+      readonly payment: ShopkeeperPaymentRecord;
+      readonly summary: ShopkeeperInvoicePaymentsSummary;
+      readonly requestId: string | null;
+    }
+  | {
+      readonly status: "rejected";
+      readonly reason: "validation" | "conflict" | "not_found";
+      readonly errorCode: string | null;
+      readonly message: string;
+      readonly requestId: string | null;
+    }
+  | {
+      readonly status: "unauthenticated";
+      readonly reason: "missing_token" | "unauthorized" | "forbidden";
+      readonly message: string;
+      readonly requestId: string | null;
+    }
+  | {
+      readonly status: "unavailable";
+      readonly errorKind: ShopkeeperOrdersUnavailableKind;
+      readonly message: string;
+      readonly requestId: string | null;
+    };
 
 export type ShopkeeperOrdersLoadResult =
   | {
@@ -431,6 +618,15 @@ export type ShopkeeperOrderBillSummaryLoadResult =
       readonly requestId: string | null;
     };
 
+export interface ShopkeeperInvoiceStoreInfo {
+  readonly store_id: string;
+  readonly name_en: string;
+  readonly name_hi: string | null;
+  readonly phone_number: string | null;
+  readonly address_line: string | null;
+  readonly opening_hours: string | null;
+}
+
 export interface ShopkeeperInvoiceItem {
   readonly invoice_item_id: string;
   readonly order_item_id: string | null;
@@ -448,6 +644,7 @@ export interface ShopkeeperInvoice {
   readonly invoice_number: string;
   readonly invoice_source: "APP_ORDER" | "WALKIN_POS";
   readonly store_id: string;
+  readonly store?: ShopkeeperInvoiceStoreInfo | null;
   readonly order_id: string | null;
   readonly order_number: string | null;
   readonly customer: ShopkeeperOrderCustomerDetail;
@@ -459,6 +656,55 @@ export interface ShopkeeperInvoice {
   readonly items: ReadonlyArray<ShopkeeperInvoiceItem>;
   readonly created_at: string;
 }
+
+export type ShopkeeperAndroidShareOutcome =
+  | "SHARE_SHEET_OPENED"
+  | "CANCELLED"
+  | "UNAVAILABLE"
+  | "SHARE_FAILED";
+
+export interface ShopkeeperInvoiceShareLogRecord {
+  readonly share_log_id: string;
+  readonly store_id: string;
+  readonly invoice_id: string;
+  readonly channel: "ANDROID_SHARE" | "CLOUD_API";
+  readonly share_outcome: string;
+  readonly shared_by_user_id: string;
+  readonly created_at: string;
+}
+
+export interface RecordShopkeeperInvoiceShareLogOptions {
+  readonly invoiceId: string;
+  readonly shareOutcome: ShopkeeperAndroidShareOutcome;
+  readonly expectedStoreId?: string;
+  readonly client?: ApiClient;
+  readonly tokenProvider?: TokenProvider;
+  readonly signal?: AbortSignal;
+}
+
+export type ShopkeeperInvoiceShareLogResult =
+  | {
+      readonly status: "recorded";
+      readonly log: ShopkeeperInvoiceShareLogRecord;
+      readonly requestId: string | null;
+    }
+  | {
+      readonly status: "not_found";
+      readonly message: string;
+      readonly requestId: string | null;
+    }
+  | {
+      readonly status: "unauthenticated";
+      readonly reason: "missing_token" | "unauthorized" | "forbidden";
+      readonly message: string;
+      readonly requestId: string | null;
+    }
+  | {
+      readonly status: "unavailable";
+      readonly errorKind: ShopkeeperOrdersUnavailableKind;
+      readonly message: string;
+      readonly requestId: string | null;
+    };
 
 export interface ShopkeeperOrderInvoiceOptions {
   readonly orderId: string;
@@ -614,6 +860,26 @@ export function buildShopkeeperOrderBillSummaryPath(orderId: string): string {
 
 export function buildShopkeeperOrderInvoicePath(orderId: string): string {
   return `${buildShopkeeperOrderDetailsPath(orderId)}/invoice`;
+}
+
+export function buildShopkeeperInvoiceShareLogsPath(invoiceId: string): string {
+  return `${SHOPKEEPER_INVOICES_ENDPOINT_PATH}/${encodeURIComponent(invoiceId.trim())}/share-logs`;
+}
+
+export function buildShopkeeperInvoicePaymentsPath(invoiceId: string): string {
+  return `${SHOPKEEPER_INVOICES_ENDPOINT_PATH}/${encodeURIComponent(invoiceId.trim())}/payments`;
+}
+
+export function buildShopkeeperInvoiceCashPaymentPath(invoiceId: string): string {
+  return `${buildShopkeeperInvoicePaymentsPath(invoiceId)}/cash`;
+}
+
+export function buildShopkeeperVerifyUpiPaymentPath(paymentId: string): string {
+  return `${SHOPKEEPER_PAYMENTS_ENDPOINT_PATH}/${encodeURIComponent(paymentId.trim())}/verify-upi`;
+}
+
+export function buildShopkeeperInvoiceAdjustmentsPath(invoiceId: string): string {
+  return `${SHOPKEEPER_INVOICES_ENDPOINT_PATH}/${encodeURIComponent(invoiceId.trim())}/adjustments`;
 }
 
 export function formatInrCurrency(rawAmount: string | number | null | undefined): string | null {
@@ -1025,6 +1291,31 @@ function sanitizeShopkeeperCustomerDetail(
   };
 }
 
+function sanitizeShopkeeperInvoiceStore(
+  rawStore: unknown,
+): ShopkeeperInvoiceStoreInfo | null {
+  if (!isPlainRecord(rawStore)) {
+    return null;
+  }
+  if (!isNonEmptyString(rawStore.store_id) || !isNonEmptyString(rawStore.name_en)) {
+    return null;
+  }
+  return {
+    store_id: rawStore.store_id.trim(),
+    name_en: rawStore.name_en.trim(),
+    name_hi: isNonEmptyString(rawStore.name_hi) ? rawStore.name_hi.trim() : null,
+    phone_number: isNonEmptyString(rawStore.phone_number)
+      ? rawStore.phone_number.trim()
+      : null,
+    address_line: isNonEmptyString(rawStore.address_line)
+      ? rawStore.address_line.trim()
+      : null,
+    opening_hours: isNonEmptyString(rawStore.opening_hours)
+      ? rawStore.opening_hours.trim()
+      : null,
+  };
+}
+
 export function sanitizeShopkeeperInvoice(raw: unknown): ShopkeeperInvoice | null {
   if (
     !isPlainRecord(raw) ||
@@ -1087,6 +1378,7 @@ export function sanitizeShopkeeperInvoice(raw: unknown): ShopkeeperInvoice | nul
     invoice_number: raw.invoice_number.trim(),
     invoice_source: raw.invoice_source,
     store_id: raw.store_id.trim(),
+    store: sanitizeShopkeeperInvoiceStore(raw.store),
     order_id: isNonEmptyString(raw.order_id) ? raw.order_id.trim() : null,
     order_number: isNonEmptyString(raw.order_number) ? raw.order_number.trim() : null,
     customer,
@@ -1663,5 +1955,674 @@ export async function generateShopkeeperOrderInvoice(
       }
     }
     return classifyShopkeeperApiError(error, "Unable to generate final invoice.");
+  }
+}
+
+function sanitizeShareLogRecord(raw: unknown): ShopkeeperInvoiceShareLogRecord | null {
+  if (
+    !isPlainRecord(raw) ||
+    !isNonEmptyString(raw.share_log_id) ||
+    !isNonEmptyString(raw.store_id) ||
+    !isNonEmptyString(raw.invoice_id) ||
+    (raw.channel !== "ANDROID_SHARE" && raw.channel !== "CLOUD_API") ||
+    !isNonEmptyString(raw.share_outcome) ||
+    !isNonEmptyString(raw.shared_by_user_id) ||
+    !isNonEmptyString(raw.created_at)
+  ) {
+    return null;
+  }
+  return {
+    share_log_id: raw.share_log_id.trim(),
+    store_id: raw.store_id.trim(),
+    invoice_id: raw.invoice_id.trim(),
+    channel: raw.channel,
+    share_outcome: raw.share_outcome.trim(),
+    shared_by_user_id: raw.shared_by_user_id.trim(),
+    created_at: raw.created_at.trim(),
+  };
+}
+
+/**
+ * Record a truthful Android Share Sheet attempt via POST /api/v1/shopkeeper/invoices/{id}/share-logs.
+ */
+export async function recordShopkeeperInvoiceShareLog(
+  options: RecordShopkeeperInvoiceShareLogOptions,
+): Promise<ShopkeeperInvoiceShareLogResult> {
+  if (!isNonEmptyString(options.invoiceId)) {
+    return {
+      status: "not_found",
+      message: "Invoice was not found.",
+      requestId: null,
+    };
+  }
+
+  let targetClient = options.client;
+  if (!targetClient) {
+    const provider = options.tokenProvider ?? createNullTokenProvider();
+    const token = await Promise.resolve(provider.getAccessToken());
+    if (!token || token.trim().length === 0) {
+      return {
+        status: "unauthenticated",
+        reason: "missing_token",
+        message: "Sign in with your shopkeeper mobile number and PIN to record share logs.",
+        requestId: null,
+      };
+    }
+    targetClient = createApiClient({ tokenProvider: provider });
+  }
+
+  try {
+    const response = await targetClient.requestEnvelope<unknown>(
+      buildShopkeeperInvoiceShareLogsPath(options.invoiceId),
+      {
+        method: "POST",
+        authenticated: true,
+        body: {
+          channel: "ANDROID_SHARE",
+          share_outcome: options.shareOutcome,
+        },
+        signal: options.signal,
+      },
+    );
+
+    const parsedLog = sanitizeShareLogRecord(response.data);
+    if (!parsedLog) {
+      return {
+        status: "unavailable",
+        errorKind: "invalid_response",
+        message: "Invoice share log response did not match expected schema.",
+        requestId: response.requestId,
+      };
+    }
+
+    const expectedStoreId = options.expectedStoreId?.trim() || null;
+    if (expectedStoreId && expectedStoreId !== parsedLog.store_id) {
+      return {
+        status: "unavailable",
+        errorKind: "invalid_response",
+        message: "Store isolation check failed on share log response.",
+        requestId: response.requestId,
+      };
+    }
+
+    return {
+      status: "recorded",
+      log: parsedLog,
+      requestId: response.requestId,
+    };
+  } catch (error) {
+    if (error instanceof ApiClientError && error.statusCode === 404) {
+      return {
+        status: "not_found",
+        message: error.message,
+        requestId: error.requestId,
+      };
+    }
+    return classifyShopkeeperApiError(error, "Unable to record invoice share log.");
+  }
+}
+
+export function sanitizeShopkeeperPaymentRecord(
+  raw: unknown,
+): ShopkeeperPaymentRecord | null {
+  if (
+    !isPlainRecord(raw) ||
+    !isNonEmptyString(raw.payment_id) ||
+    !isNonEmptyString(raw.invoice_id) ||
+    !isNonEmptyString(raw.customer_id) ||
+    !isNonEmptyString(raw.store_id) ||
+    (raw.payment_mode !== "CASH" &&
+      raw.payment_mode !== "UPI" &&
+      raw.payment_mode !== "RAZORPAY") ||
+    (raw.verification_status !== "PENDING" &&
+      raw.verification_status !== "VERIFIED" &&
+      raw.verification_status !== "FAILED" &&
+      raw.verification_status !== "REJECTED") ||
+    !isNonEmptyString(raw.recorded_by_user_id) ||
+    !isNonEmptyString(raw.created_at)
+  ) {
+    return null;
+  }
+
+  const amount = normalizeMonetaryDecimalString(raw.amount);
+  if (amount === null) {
+    return null;
+  }
+
+  return {
+    payment_id: raw.payment_id.trim(),
+    invoice_id: raw.invoice_id.trim(),
+    customer_id: raw.customer_id.trim(),
+    store_id: raw.store_id.trim(),
+    payment_mode: raw.payment_mode,
+    amount,
+    verification_status: raw.verification_status,
+    reference: isNonEmptyString(raw.reference) ? raw.reference.trim() : null,
+    recorded_by_user_id: raw.recorded_by_user_id.trim(),
+    verified_by_user_id: isNonEmptyString(raw.verified_by_user_id)
+      ? raw.verified_by_user_id.trim()
+      : null,
+    verified_at: isNonEmptyString(raw.verified_at) ? raw.verified_at.trim() : null,
+    created_at: raw.created_at.trim(),
+  };
+}
+
+export function sanitizeShopkeeperInvoiceAdjustment(
+  raw: unknown,
+): ShopkeeperInvoiceAdjustment | null {
+  if (
+    !isPlainRecord(raw) ||
+    !isNonEmptyString(raw.adjustment_id) ||
+    !isNonEmptyString(raw.invoice_id) ||
+    !isNonEmptyString(raw.store_id) ||
+    !isNonEmptyString(raw.adjustment_number) ||
+    (raw.adjustment_type !== "CREDIT" && raw.adjustment_type !== "DEBIT") ||
+    !isNonEmptyString(raw.reason) ||
+    !isNonEmptyString(raw.created_by_user_id) ||
+    !isNonEmptyString(raw.created_at)
+  ) {
+    return null;
+  }
+  const amount = normalizeMonetaryDecimalString(raw.amount);
+  if (amount === null) {
+    return null;
+  }
+  return {
+    adjustment_id: raw.adjustment_id.trim(),
+    invoice_id: raw.invoice_id.trim(),
+    store_id: raw.store_id.trim(),
+    adjustment_number: raw.adjustment_number.trim(),
+    adjustment_type: raw.adjustment_type,
+    amount,
+    reason: raw.reason.trim(),
+    is_walkin_cash_generic: Boolean(raw.is_walkin_cash_generic),
+    created_by_user_id: raw.created_by_user_id.trim(),
+    created_at: raw.created_at.trim(),
+  };
+}
+
+export function sanitizeShopkeeperInvoicePaymentsSummary(
+  raw: unknown,
+): ShopkeeperInvoicePaymentsSummary | null {
+  if (
+    !isPlainRecord(raw) ||
+    !isNonEmptyString(raw.invoice_id) ||
+    !isNonEmptyString(raw.invoice_number) ||
+    (raw.invoice_source !== "APP_ORDER" && raw.invoice_source !== "WALKIN_POS") ||
+    !isNonEmptyString(raw.store_id) ||
+    raw.currency !== "INR" ||
+    typeof raw.is_walkin_cash_generic !== "boolean" ||
+    typeof raw.is_immutable !== "boolean" ||
+    (raw.payment_status !== "UNPAID" &&
+      raw.payment_status !== "PARTIALLY_PAID" &&
+      raw.payment_status !== "PAID" &&
+      raw.payment_status !== "PENDING_VERIFICATION" &&
+      raw.payment_status !== "EXCESS_PAID") ||
+    !Array.isArray(raw.payments)
+  ) {
+    return null;
+  }
+
+  const originalTotal = normalizeMonetaryDecimalString(raw.original_total);
+  const debitAdjustmentTotal =
+    raw.debit_adjustment_total === undefined || raw.debit_adjustment_total === null
+      ? "0.00"
+      : normalizeMonetaryDecimalString(raw.debit_adjustment_total);
+  const creditAdjustmentTotal =
+    raw.credit_adjustment_total === undefined || raw.credit_adjustment_total === null
+      ? "0.00"
+      : normalizeMonetaryDecimalString(raw.credit_adjustment_total);
+  const netPayableTotal = normalizeMonetaryDecimalString(raw.net_payable_total);
+  const paidAmount = normalizeMonetaryDecimalString(raw.paid_amount);
+  const pendingAmount = normalizeMonetaryDecimalString(raw.pending_payment_amount);
+  const outstandingAmount = normalizeMonetaryDecimalString(raw.outstanding_amount);
+  const excessPaidAmount =
+    raw.excess_paid_amount === undefined || raw.excess_paid_amount === null
+      ? "0.00"
+      : normalizeMonetaryDecimalString(raw.excess_paid_amount);
+  if (
+    originalTotal === null ||
+    debitAdjustmentTotal === null ||
+    creditAdjustmentTotal === null ||
+    netPayableTotal === null ||
+    paidAmount === null ||
+    pendingAmount === null ||
+    outstandingAmount === null ||
+    excessPaidAmount === null
+  ) {
+    return null;
+  }
+
+  const adjustments: ShopkeeperInvoiceAdjustment[] = [];
+  if (Array.isArray(raw.adjustments)) {
+    for (const rawAdj of raw.adjustments) {
+      const parsedAdj = sanitizeShopkeeperInvoiceAdjustment(rawAdj);
+      if (parsedAdj) {
+        adjustments.push(parsedAdj);
+      }
+    }
+  }
+
+  const payments: ShopkeeperPaymentRecord[] = [];
+  for (const rawPay of raw.payments) {
+    const parsedPay = sanitizeShopkeeperPaymentRecord(rawPay);
+    if (parsedPay) {
+      payments.push(parsedPay);
+    }
+  }
+
+  return {
+    invoice_id: raw.invoice_id.trim(),
+    invoice_number: raw.invoice_number.trim(),
+    invoice_source: raw.invoice_source,
+    store_id: raw.store_id.trim(),
+    order_id: isNonEmptyString(raw.order_id) ? raw.order_id.trim() : null,
+    order_number: isNonEmptyString(raw.order_number) ? raw.order_number.trim() : null,
+    currency: "INR",
+    is_walkin_cash_generic: raw.is_walkin_cash_generic,
+    original_total: originalTotal,
+    debit_adjustment_total: debitAdjustmentTotal,
+    credit_adjustment_total: creditAdjustmentTotal,
+    net_payable_total: netPayableTotal,
+    paid_amount: paidAmount,
+    pending_payment_amount: pendingAmount,
+    outstanding_amount: outstandingAmount,
+    excess_paid_amount: excessPaidAmount,
+    has_excess_payment: Boolean(
+      raw.has_excess_payment === true || excessPaidAmount !== "0.00",
+    ),
+    payment_status: raw.payment_status,
+    is_immutable: raw.is_immutable,
+    adjustments,
+    payments,
+  };
+}
+
+/**
+ * Load store-scoped invoice balance & payment history via GET /api/v1/shopkeeper/invoices/{id}/payments.
+ */
+export async function loadShopkeeperInvoicePayments(
+  options: LoadShopkeeperInvoicePaymentsOptions,
+): Promise<ShopkeeperInvoicePaymentsLoadResult> {
+  if (!isNonEmptyString(options.invoiceId)) {
+    return {
+      status: "not_found",
+      message: "Invoice was not found.",
+      requestId: null,
+    };
+  }
+
+  let targetClient = options.client;
+  if (!targetClient) {
+    const provider = options.tokenProvider ?? createNullTokenProvider();
+    const token = await Promise.resolve(provider.getAccessToken());
+    if (!token || token.trim().length === 0) {
+      return {
+        status: "unauthenticated",
+        reason: "missing_token",
+        message: "Sign in with your shopkeeper mobile number and PIN to view payments.",
+        requestId: null,
+      };
+    }
+    targetClient = createApiClient({ tokenProvider: provider });
+  }
+
+  try {
+    const response = await targetClient.requestEnvelope<unknown>(
+      buildShopkeeperInvoicePaymentsPath(options.invoiceId),
+      {
+        method: "GET",
+        authenticated: true,
+        signal: options.signal,
+      },
+    );
+
+    const parsedSummary = sanitizeShopkeeperInvoicePaymentsSummary(response.data);
+    if (!parsedSummary) {
+      return {
+        status: "unavailable",
+        errorKind: "invalid_response",
+        message: "Invoice payments response did not match expected schema.",
+        requestId: response.requestId,
+      };
+    }
+
+    const expectedStoreId = options.expectedStoreId?.trim() || null;
+    if (expectedStoreId && expectedStoreId !== parsedSummary.store_id) {
+      return {
+        status: "unavailable",
+        errorKind: "invalid_response",
+        message: "Store isolation check failed on invoice payments response.",
+        requestId: response.requestId,
+      };
+    }
+
+    return {
+      status: "ready",
+      summary: parsedSummary,
+      requestId: response.requestId,
+    };
+  } catch (error) {
+    if (error instanceof ApiClientError && error.statusCode === 404) {
+      return {
+        status: "not_found",
+        message: error.message,
+        requestId: error.requestId,
+      };
+    }
+    return classifyShopkeeperApiError(error, "Unable to load invoice payments.");
+  }
+}
+
+function mapShopkeeperPaymentMutationError(
+  error: unknown,
+  fallbackMessage: string,
+): Exclude<ShopkeeperPaymentMutationResult, { readonly status: "saved" }> {
+  if (error instanceof ApiClientError) {
+    if (error.statusCode === 404) {
+      return {
+        status: "rejected",
+        reason: "not_found",
+        errorCode: error.errorCode,
+        message: error.message,
+        requestId: error.requestId,
+      };
+    }
+    if (error.statusCode === 409) {
+      return {
+        status: "rejected",
+        reason: "conflict",
+        errorCode: error.errorCode,
+        message: error.message,
+        requestId: error.requestId,
+      };
+    }
+    if (error.statusCode === 422 || error.statusCode === 400) {
+      return {
+        status: "rejected",
+        reason: "validation",
+        errorCode: error.errorCode,
+        message: error.message,
+        requestId: error.requestId,
+      };
+    }
+  }
+  return classifyShopkeeperApiError(error, fallbackMessage);
+}
+
+/**
+ * Record a verified shopkeeper Cash payment via POST /api/v1/shopkeeper/invoices/{id}/payments/cash.
+ */
+export async function recordShopkeeperCashPayment(
+  options: RecordShopkeeperCashPaymentOptions,
+): Promise<ShopkeeperPaymentMutationResult> {
+  if (!isNonEmptyString(options.invoiceId)) {
+    return {
+      status: "rejected",
+      reason: "not_found",
+      errorCode: "INVOICE_NOT_FOUND",
+      message: "Invoice was not found.",
+      requestId: null,
+    };
+  }
+
+  let targetClient = options.client;
+  if (!targetClient) {
+    const provider = options.tokenProvider ?? createNullTokenProvider();
+    const token = await Promise.resolve(provider.getAccessToken());
+    if (!token || token.trim().length === 0) {
+      return {
+        status: "unauthenticated",
+        reason: "missing_token",
+        message: "Sign in with your shopkeeper mobile number and PIN to record cash.",
+        requestId: null,
+      };
+    }
+    targetClient = createApiClient({ tokenProvider: provider });
+  }
+
+  const headers: Record<string, string> = {};
+  if (isNonEmptyString(options.idempotencyKey)) {
+    headers["Idempotency-Key"] = options.idempotencyKey.trim();
+  }
+
+  try {
+    const response = await targetClient.requestEnvelope<unknown>(
+      buildShopkeeperInvoiceCashPaymentPath(options.invoiceId),
+      {
+        method: "POST",
+        authenticated: true,
+        headers,
+        body: {
+          amount: options.amount,
+          notes: options.notes ?? null,
+        },
+        signal: options.signal,
+      },
+    );
+
+    const rawData = response.data;
+    if (!isPlainRecord(rawData)) {
+      return {
+        status: "unavailable",
+        errorKind: "invalid_response",
+        message: "Cash payment response did not match expected schema.",
+        requestId: response.requestId,
+      };
+    }
+
+    const payment = sanitizeShopkeeperPaymentRecord(rawData.recorded_payment);
+    const summary = sanitizeShopkeeperInvoicePaymentsSummary(rawData.summary);
+    if (!payment || !summary) {
+      return {
+        status: "unavailable",
+        errorKind: "invalid_response",
+        message: "Cash payment payload did not match expected schema.",
+        requestId: response.requestId,
+      };
+    }
+
+    const expectedStoreId = options.expectedStoreId?.trim() || null;
+    if (expectedStoreId && expectedStoreId !== summary.store_id) {
+      return {
+        status: "unavailable",
+        errorKind: "invalid_response",
+        message: "Store isolation check failed on cash payment response.",
+        requestId: response.requestId,
+      };
+    }
+
+    return {
+      status: "saved",
+      payment,
+      summary,
+      requestId: response.requestId,
+    };
+  } catch (error) {
+    return mapShopkeeperPaymentMutationError(error, "Unable to record cash payment.");
+  }
+}
+
+/**
+ * Verify or reject a PENDING Direct UPI payment via POST /api/v1/shopkeeper/payments/{id}/verify-upi.
+ */
+export async function verifyShopkeeperUpiPayment(
+  options: VerifyShopkeeperUpiPaymentOptions,
+): Promise<ShopkeeperPaymentMutationResult> {
+  if (!isNonEmptyString(options.paymentId)) {
+    return {
+      status: "rejected",
+      reason: "not_found",
+      errorCode: "PAYMENT_NOT_FOUND",
+      message: "Payment was not found.",
+      requestId: null,
+    };
+  }
+
+  let targetClient = options.client;
+  if (!targetClient) {
+    const provider = options.tokenProvider ?? createNullTokenProvider();
+    const token = await Promise.resolve(provider.getAccessToken());
+    if (!token || token.trim().length === 0) {
+      return {
+        status: "unauthenticated",
+        reason: "missing_token",
+        message: "Sign in with your shopkeeper mobile number and PIN to verify UPI payment.",
+        requestId: null,
+      };
+    }
+    targetClient = createApiClient({ tokenProvider: provider });
+  }
+
+  try {
+    const response = await targetClient.requestEnvelope<unknown>(
+      buildShopkeeperVerifyUpiPaymentPath(options.paymentId),
+      {
+        method: "POST",
+        authenticated: true,
+        body: {
+          decision: options.decision,
+          upi_reference: options.upiReference ?? null,
+        },
+        signal: options.signal,
+      },
+    );
+
+    const rawData = response.data;
+    if (!isPlainRecord(rawData)) {
+      return {
+        status: "unavailable",
+        errorKind: "invalid_response",
+        message: "UPI verification response did not match expected schema.",
+        requestId: response.requestId,
+      };
+    }
+
+    const payment = sanitizeShopkeeperPaymentRecord(rawData.payment);
+    const summary = sanitizeShopkeeperInvoicePaymentsSummary(rawData.summary);
+    if (!payment || !summary) {
+      return {
+        status: "unavailable",
+        errorKind: "invalid_response",
+        message: "UPI verification payload did not match expected schema.",
+        requestId: response.requestId,
+      };
+    }
+
+    const expectedStoreId = options.expectedStoreId?.trim() || null;
+    if (expectedStoreId && expectedStoreId !== summary.store_id) {
+      return {
+        status: "unavailable",
+        errorKind: "invalid_response",
+        message: "Store isolation check failed on UPI verification response.",
+        requestId: response.requestId,
+      };
+    }
+
+    return {
+      status: "saved",
+      payment,
+      summary,
+      requestId: response.requestId,
+    };
+  } catch (error) {
+    return mapShopkeeperPaymentMutationError(error, "Unable to verify UPI payment.");
+  }
+}
+
+/**
+ * Issue a Credit/Debit Adjustment Note via POST /api/v1/shopkeeper/invoices/{id}/adjustments.
+ */
+export async function createShopkeeperInvoiceAdjustment(
+  options: CreateShopkeeperInvoiceAdjustmentOptions,
+): Promise<ShopkeeperInvoiceAdjustmentCreateResult> {
+  if (!isNonEmptyString(options.invoiceId)) {
+    return {
+      status: "rejected",
+      reason: "not_found",
+      errorCode: "INVOICE_NOT_FOUND",
+      message: "Invoice was not found.",
+      requestId: null,
+    };
+  }
+
+  let targetClient = options.client;
+  if (!targetClient) {
+    const provider = options.tokenProvider ?? createNullTokenProvider();
+    const token = await Promise.resolve(provider.getAccessToken());
+    if (!token || token.trim().length === 0) {
+      return {
+        status: "unauthenticated",
+        reason: "missing_token",
+        message: "Sign in with your shopkeeper mobile number and PIN to issue an adjustment.",
+        requestId: null,
+      };
+    }
+    targetClient = createApiClient({ tokenProvider: provider });
+  }
+
+  const headers: Record<string, string> = {};
+  if (isNonEmptyString(options.idempotencyKey)) {
+    headers["Idempotency-Key"] = options.idempotencyKey.trim();
+  }
+
+  try {
+    const response = await targetClient.requestEnvelope<unknown>(
+      buildShopkeeperInvoiceAdjustmentsPath(options.invoiceId),
+      {
+        method: "POST",
+        authenticated: true,
+        headers,
+        body: {
+          adjustment_type: options.adjustmentType,
+          amount: options.amount,
+          reason: options.reason,
+        },
+        signal: options.signal,
+      },
+    );
+
+    const rawData = response.data;
+    if (!isPlainRecord(rawData)) {
+      return {
+        status: "unavailable",
+        errorKind: "invalid_response",
+        message: "Adjustment response did not match expected schema.",
+        requestId: response.requestId,
+      };
+    }
+
+    const adjustment = sanitizeShopkeeperInvoiceAdjustment(rawData.adjustment);
+    const summary = sanitizeShopkeeperInvoicePaymentsSummary(rawData.summary);
+    if (!adjustment || !summary) {
+      return {
+        status: "unavailable",
+        errorKind: "invalid_response",
+        message: "Adjustment payload did not match expected schema.",
+        requestId: response.requestId,
+      };
+    }
+
+    const expectedStoreId = options.expectedStoreId?.trim() || null;
+    if (expectedStoreId && expectedStoreId !== summary.store_id) {
+      return {
+        status: "unavailable",
+        errorKind: "invalid_response",
+        message: "Store isolation check failed on adjustment response.",
+        requestId: response.requestId,
+      };
+    }
+
+    return {
+      status: "saved",
+      adjustment,
+      summary,
+      requestId: response.requestId,
+    };
+  } catch (error) {
+    return mapShopkeeperPaymentMutationError(
+      error,
+      "Unable to create invoice adjustment note.",
+    );
   }
 }

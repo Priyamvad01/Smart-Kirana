@@ -8,9 +8,12 @@ import {
   EmptyState,
   ErrorState,
   LoadingIndicator,
+  NotificationPermissionBanner,
   ScreenContainer,
   StatusBadge,
+  UnreadNotificationBadge,
 } from "@/components";
+import { useNotificationCenterOptional } from "@/contexts";
 import { useTranslation } from "@/hooks";
 import type { ShopkeeperTabScreenProps } from "@/navigation";
 import {
@@ -81,6 +84,7 @@ export function ShopkeeperOrderDashboardScreen({
 }: ShopkeeperOrderDashboardScreenProps): React.JSX.Element {
   const responsive = useResponsiveLayout();
   const { t } = useTranslation();
+  const notificationCenter = useNotificationCenterOptional();
 
   const [ordersState, setOrdersState] = useState<ShopkeeperOrdersLoadResult | null>(
     initialState ?? null,
@@ -158,6 +162,13 @@ export function ShopkeeperOrderDashboardScreen({
 
         if (notificationsResult !== null) {
           setNotificationsState(notificationsResult);
+          if (notificationsResult.status === "ready") {
+            notificationCenter?.setUnreadCountFromServer({
+              role: "SHOPKEEPER",
+              storeId: notificationsResult.storeId,
+              unreadCount: notificationsResult.unreadCount,
+            });
+          }
         }
       } finally {
         inFlightRef.current = false;
@@ -167,7 +178,7 @@ export function ShopkeeperOrderDashboardScreen({
         }
       }
     },
-    [expectedStoreId, loadNotifications, loadOrders],
+    [expectedStoreId, loadNotifications, loadOrders, notificationCenter],
   );
 
   useEffect(() => {
@@ -231,6 +242,13 @@ export function ShopkeeperOrderDashboardScreen({
           });
 
       if (result.status === "updated") {
+        if (activeStoreId) {
+          notificationCenter?.setUnreadCountFromServer({
+            role: "SHOPKEEPER",
+            storeId: activeStoreId,
+            unreadCount: result.unreadCount,
+          });
+        }
         setNotificationsState((prev) => {
           if (prev?.status !== "ready") {
             return prev;
@@ -280,6 +298,13 @@ export function ShopkeeperOrderDashboardScreen({
         : await markAllShopkeeperNotificationsRead({ expectedStoreId });
 
       if (result.status === "updated") {
+        if (activeStoreId) {
+          notificationCenter?.setUnreadCountFromServer({
+            role: "SHOPKEEPER",
+            storeId: activeStoreId,
+            unreadCount: result.unreadCount,
+          });
+        }
         setNotificationsState((prev) => {
           if (prev?.status !== "ready") {
             return prev;
@@ -327,8 +352,14 @@ export function ShopkeeperOrderDashboardScreen({
     [activeStoreId, notificationsState],
   );
 
-  const unreadCount =
+  const rawUnreadCount =
     notificationsState?.status === "ready" ? notificationsState.unreadCount : null;
+  const unreadCount =
+    activeStoreId &&
+    notificationCenter?.activeRole === "SHOPKEEPER" &&
+    notificationCenter.activeStoreId === activeStoreId
+      ? notificationCenter.unreadCount
+      : rawUnreadCount;
 
   const shownOrders = useMemo(
     () =>
@@ -425,6 +456,16 @@ export function ShopkeeperOrderDashboardScreen({
           <Divider spacing="md" />
 
           <View style={styles.headerActionsGroup}>
+            <UnreadNotificationBadge
+              testID="shopkeeper-notifications-badge"
+              unreadCount={unreadCount ?? 0}
+              onPress={() =>
+                navigation.navigate("ShopkeeperNotifications", {
+                  expectedStoreId: activeStoreId ?? expectedStoreId,
+                })
+              }
+            />
+
             <AppButton
               label={t("shopkeeperOrders.refreshAction")}
               variant="outline"
@@ -433,6 +474,48 @@ export function ShopkeeperOrderDashboardScreen({
               accessibilityLabel={t("shopkeeperOrders.refreshA11y")}
               onPress={handleRefresh}
             />
+
+            <AppButton
+              label={t("udhaar.shopkeeper.navButton")}
+              variant="secondary"
+              accessibilityLabel={t("udhaar.shopkeeper.navA11y")}
+              onPress={() =>
+                navigation.navigate("ShopkeeperUdhaar", {
+                  expectedStoreId: activeStoreId ?? expectedStoreId,
+                })
+              }
+            />
+
+            <AppButton
+              label={t("paymentHistory.shopkeeper.navButton")}
+              variant="outline"
+              accessibilityLabel={t("paymentHistory.shopkeeper.navA11y")}
+              onPress={() =>
+                navigation.navigate("ShopkeeperPaymentHistory", {
+                  expectedStoreId: activeStoreId ?? expectedStoreId,
+                })
+              }
+            />
+
+            <AppButton
+              label={t("walkinBilling.dashboard.navButton")}
+              variant="secondary"
+              accessibilityLabel={t("walkinBilling.dashboard.navA11y")}
+              onPress={() => navigation.navigate("ShopkeeperBillingPlaceholder")}
+            />
+
+            {(ordersState?.status === "ready" || ordersState?.status === "empty") &&
+            activeStoreId ? (
+              <NotificationPermissionBanner
+                role="SHOPKEEPER"
+                userId={
+                  (notificationsState?.status === "ready"
+                    ? notificationsState.notifications[0]?.recipient_user_id
+                    : undefined) ?? `shopkeeper:${activeStoreId}`
+                }
+                storeId={activeStoreId}
+              />
+            ) : null}
 
             {unreadCount !== null && unreadCount > 0 ? (
               <AppButton
