@@ -9,7 +9,14 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundException
 from app.core.logging import get_logger
-from app.models.billing import Invoice, InvoiceAdjustment, Payment, UdhaarLedgerEntry
+from app.models.billing import (
+    Invoice,
+    InvoiceAdjustment,
+    Payment,
+    RazorpayDispute,
+    RazorpayRefund,
+    UdhaarLedgerEntry,
+)
 from app.models.catalog import Customer
 from app.models.order import Order
 from app.schemas.common import PaginationMeta
@@ -183,6 +190,90 @@ def record_adjustment_ledger_entry(
         reference_id=adjustment.id,
         debit_amount=adj_amount if entry_type == "ADJUSTMENT_DEBIT" else ZERO_MONEY,
         credit_amount=adj_amount if entry_type == "ADJUSTMENT_CREDIT" else ZERO_MONEY,
+        created_by_user_id=created_by_user_id,
+    )
+    db.add(entry)
+    return entry
+
+
+def record_refund_debit_entry(
+    db: Session,
+    *,
+    store_id: uuid.UUID,
+    invoice: Invoice,
+    refund: RazorpayRefund,
+    created_by_user_id: uuid.UUID | None,
+) -> UdhaarLedgerEntry | None:
+    """Idempotently post REFUND_DEBIT ONLY when a Razorpay refund is PROCESSED."""
+    if refund.status != "PROCESSED":
+        return None
+    debit_amount = refund.amount_inr.quantize(ZERO_MONEY)
+    if debit_amount <= ZERO_MONEY or not _is_registered_udhaar_eligible(
+        db, store_id=store_id, invoice=invoice
+    ):
+        return None
+
+    existing = db.scalar(
+        apply_store_scope(select(UdhaarLedgerEntry), UdhaarLedgerEntry, store_id=store_id).where(
+            UdhaarLedgerEntry.reference_type == "REFUND",
+            UdhaarLedgerEntry.reference_id == refund.id,
+            UdhaarLedgerEntry.entry_type == "REFUND_DEBIT",
+        )
+    )
+    if existing is not None:
+        return existing
+
+    entry = UdhaarLedgerEntry(
+        store_id=store_id,
+        customer_id=invoice.customer_id,
+        invoice_id=invoice.id,
+        entry_type="REFUND_DEBIT",
+        reference_type="REFUND",
+        reference_id=refund.id,
+        debit_amount=debit_amount,
+        credit_amount=ZERO_MONEY,
+        created_by_user_id=created_by_user_id,
+    )
+    db.add(entry)
+    return entry
+
+
+def record_chargeback_debit_entry(
+    db: Session,
+    *,
+    store_id: uuid.UUID,
+    invoice: Invoice,
+    dispute: RazorpayDispute,
+    created_by_user_id: uuid.UUID | None,
+) -> UdhaarLedgerEntry | None:
+    """Idempotently post CHARGEBACK_DEBIT ONLY when a Razorpay dispute is confirmed lost."""
+    if dispute.status != "lost":
+        return None
+    debit_amount = dispute.amount_inr.quantize(ZERO_MONEY)
+    if debit_amount <= ZERO_MONEY or not _is_registered_udhaar_eligible(
+        db, store_id=store_id, invoice=invoice
+    ):
+        return None
+
+    existing = db.scalar(
+        apply_store_scope(select(UdhaarLedgerEntry), UdhaarLedgerEntry, store_id=store_id).where(
+            UdhaarLedgerEntry.reference_type == "DISPUTE",
+            UdhaarLedgerEntry.reference_id == dispute.id,
+            UdhaarLedgerEntry.entry_type == "CHARGEBACK_DEBIT",
+        )
+    )
+    if existing is not None:
+        return existing
+
+    entry = UdhaarLedgerEntry(
+        store_id=store_id,
+        customer_id=invoice.customer_id,
+        invoice_id=invoice.id,
+        entry_type="CHARGEBACK_DEBIT",
+        reference_type="DISPUTE",
+        reference_id=dispute.id,
+        debit_amount=debit_amount,
+        credit_amount=ZERO_MONEY,
         created_by_user_id=created_by_user_id,
     )
     db.add(entry)

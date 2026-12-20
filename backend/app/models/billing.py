@@ -9,6 +9,7 @@ from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -295,12 +296,16 @@ class Payment(UUIDPrimaryKeyMixin, StoreOwnedMixin, TimestampMixin, Base):
         ),
         CheckConstraint("amount > 0", name="amount_positive"),
         CheckConstraint(
-            "verification_status IN ('PENDING', 'VERIFIED', 'FAILED', 'REJECTED')",
+            "verification_status IN ('PENDING', 'VERIFIED', 'FAILED', 'REJECTED', 'EXPIRED')",
             name="verification_status_valid",
         ),
         CheckConstraint(
             "payment_mode = 'RAZORPAY' OR razorpay_signature_verified = false",
             name="non_razorpay_signature_false",
+        ),
+        CheckConstraint(
+            "payment_mode = 'RAZORPAY' OR verification_status != 'EXPIRED'",
+            name="expired_razorpay_only",
         ),
         Index(
             "uq_payments_store_idempotency_key",
@@ -314,6 +319,15 @@ class Payment(UUIDPrimaryKeyMixin, StoreOwnedMixin, TimestampMixin, Base):
             "store_id",
             "invoice_id",
             "verification_status",
+        ),
+        Index(
+            "ix_payments_active_razorpay_reservations",
+            "store_id",
+            "invoice_id",
+            "reservation_expires_at",
+            postgresql_where=text(
+                "payment_mode = 'RAZORPAY' AND verification_status = 'PENDING'"
+            ),
         ),
         Index(
             "ix_payments_store_customer_created",
@@ -358,6 +372,7 @@ class Payment(UUIDPrimaryKeyMixin, StoreOwnedMixin, TimestampMixin, Base):
         nullable=True,
     )
     verified_at: Mapped[TimestampTZ | None] = mapped_column(nullable=True)
+    reservation_expires_at: Mapped[TimestampTZ | None] = mapped_column(nullable=True)
 
     store: Mapped["Store"] = relationship(back_populates="payments")
     invoice: Mapped["Invoice"] = relationship(back_populates="payments")
@@ -372,6 +387,90 @@ class Payment(UUIDPrimaryKeyMixin, StoreOwnedMixin, TimestampMixin, Base):
     )
     gateway_expense: Mapped["GatewayExpense | None"] = relationship(
         back_populates="payment", uselist=False, passive_deletes=True
+    )
+
+
+class RazorpayWebhookEvent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Persistent Razorpay webhook event audit log, deduplication guard, and retry tracker."""
+
+    __tablename__ = "razorpay_webhook_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "provider_event_id",
+            name="uq_razorpay_webhook_events_provider_event_id",
+        ),
+        CheckConstraint(
+            "event_id_source IN ('HEADER', 'BODY_HASH')",
+            name="id_source_valid",
+        ),
+        CheckConstraint(
+            "processing_status IN ('RECEIVED', 'PROCESSING', 'PROCESSED', "
+            "'IGNORED', 'FAILED_RETRYABLE', 'FAILED_PERMANENT')",
+            name="status_valid",
+        ),
+        CheckConstraint("retry_count >= 0", name="retry_count_non_negative"),
+        CheckConstraint("max_retries >= 0", name="max_retries_non_negative"),
+        Index(
+            "ix_razorpay_webhook_events_retry_due",
+            "processing_status",
+            "next_retry_at",
+            postgresql_where=text("processing_status = 'FAILED_RETRYABLE'"),
+        ),
+        Index(
+            "ix_razorpay_webhook_events_stale_processing",
+            "processing_started_at",
+            postgresql_where=text("processing_status = 'PROCESSING'"),
+        ),
+        Index(
+            "ix_razorpay_webhook_events_store_received",
+            "store_id",
+            desc("received_at"),
+        ),
+        Index(
+            "ix_razorpay_webhook_events_order_id",
+            "razorpay_order_id",
+        ),
+    )
+
+    store_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("stores.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    payment_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("payments.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    provider_event_id: Mapped[str] = mapped_column(String(150), nullable=False)
+    event_id_source: Mapped[str] = mapped_column(String(20), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    razorpay_order_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    razorpay_payment_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    processing_status: Mapped[str] = mapped_column(String(30), nullable=False)
+    outcome: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    received_at: Mapped[TimestampTZ] = mapped_column(
+        nullable=False, server_default=func.now()
+    )
+    processing_started_at: Mapped[TimestampTZ | None] = mapped_column(nullable=True)
+    processed_at: Mapped[TimestampTZ | None] = mapped_column(nullable=True)
+    next_retry_at: Mapped[TimestampTZ | None] = mapped_column(nullable=True)
+    retry_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    max_retries: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=5, server_default=text("5")
+    )
+    last_error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    last_error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    payload_summary_json: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    processing_metadata_json: Mapped[Any] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'::jsonb"),
     )
 
 
@@ -425,11 +524,12 @@ class UdhaarLedgerEntry(UUIDPrimaryKeyMixin, StoreOwnedMixin, CreatedAtMixin, Ba
             name="uq_udhaar_ledger_entries_ref_type_ref_id_entry_type",
         ),
         CheckConstraint(
-            "entry_type IN ('INVOICE_DEBIT', 'PAYMENT_CREDIT', 'ADJUSTMENT_DEBIT', 'ADJUSTMENT_CREDIT')",
+            "entry_type IN ('INVOICE_DEBIT', 'PAYMENT_CREDIT', 'ADJUSTMENT_DEBIT', "
+            "'ADJUSTMENT_CREDIT', 'REFUND_DEBIT', 'CHARGEBACK_DEBIT')",
             name="entry_type_valid",
         ),
         CheckConstraint(
-            "reference_type IN ('INVOICE', 'PAYMENT', 'ADJUSTMENT')",
+            "reference_type IN ('INVOICE', 'PAYMENT', 'ADJUSTMENT', 'REFUND', 'DISPUTE')",
             name="reference_type_valid",
         ),
         CheckConstraint("debit_amount >= 0", name="debit_non_negative"),
@@ -478,4 +578,138 @@ class UdhaarLedgerEntry(UUIDPrimaryKeyMixin, StoreOwnedMixin, CreatedAtMixin, Ba
     invoice: Mapped["Invoice"] = relationship(back_populates="udhaar_ledger_entries")
     created_by_user: Mapped["User | None"] = relationship(
         back_populates="created_ledger_entries"
+    )
+
+
+class RazorpayRefund(UUIDPrimaryKeyMixin, StoreOwnedMixin, TimestampMixin, Base):
+    """Persistent full/partial refund record linked to a verified Razorpay payment."""
+
+    __tablename__ = "razorpay_refunds"
+    __table_args__ = (
+        CheckConstraint("amount_paise > 0", name="amount_paise_positive"),
+        CheckConstraint("amount_inr > 0", name="amount_inr_positive"),
+        CheckConstraint("currency = 'INR'", name="currency_inr"),
+        CheckConstraint(
+            "status IN ('PENDING', 'PROCESSED', 'FAILED', 'UNKNOWN')",
+            name="status_valid",
+        ),
+        CheckConstraint("speed IN ('normal')", name="speed_valid"),
+        Index(
+            "uq_razorpay_refunds_store_idempotency_key",
+            "store_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("idempotency_key IS NOT NULL"),
+        ),
+        Index(
+            "ix_razorpay_refunds_store_payment_status",
+            "store_id",
+            "payment_id",
+            "status",
+        ),
+    )
+
+    invoice_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("invoices.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    payment_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("payments.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("customers.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    razorpay_payment_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    razorpay_refund_id: Mapped[str | None] = mapped_column(
+        String(100), nullable=True, unique=True
+    )
+    amount_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    amount_inr: Mapped[Money] = mapped_column(nullable=False)
+    currency: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="INR", server_default=text("'INR'")
+    )
+    status: Mapped[str] = mapped_column(String(30), nullable=False)
+    speed: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="normal", server_default=text("'normal'")
+    )
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    initiated_by_user_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    gateway_created_at: Mapped[TimestampTZ | None] = mapped_column(nullable=True)
+    last_verified_at: Mapped[TimestampTZ | None] = mapped_column(nullable=True)
+    processed_at: Mapped[TimestampTZ | None] = mapped_column(nullable=True)
+    last_error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    last_error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class RazorpayDispute(UUIDPrimaryKeyMixin, StoreOwnedMixin, TimestampMixin, Base):
+    """Persistent Razorpay chargeback/dispute record (webhook/read-tracked only)."""
+
+    __tablename__ = "razorpay_disputes"
+    __table_args__ = (
+        CheckConstraint("amount_paise > 0", name="amount_paise_positive"),
+        CheckConstraint("amount_inr > 0", name="amount_inr_positive"),
+        CheckConstraint("currency = 'INR'", name="currency_inr"),
+        CheckConstraint(
+            "status IN ('open', 'under_review', 'won', 'lost', 'closed', 'unknown')",
+            name="status_valid",
+        ),
+        Index(
+            "ix_razorpay_disputes_store_status_created",
+            "store_id",
+            "status",
+            desc("created_at"),
+        ),
+    )
+
+    invoice_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("invoices.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    payment_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("payments.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("customers.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    razorpay_dispute_id: Mapped[str] = mapped_column(
+        String(100), nullable=False, unique=True
+    )
+    razorpay_payment_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    amount_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    amount_inr: Mapped[Money] = mapped_column(nullable=False)
+    currency: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="INR", server_default=text("'INR'")
+    )
+    reason_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    phase: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    status: Mapped[str] = mapped_column(String(40), nullable=False)
+    raw_gateway_status: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    respond_by: Mapped[TimestampTZ | None] = mapped_column(nullable=True)
+    resolved_at: Mapped[TimestampTZ | None] = mapped_column(nullable=True)
+    last_event_at: Mapped[TimestampTZ | None] = mapped_column(nullable=True)
+    ledger_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("udhaar_ledger_entries.id", ondelete="RESTRICT"),
+        nullable=True,
     )

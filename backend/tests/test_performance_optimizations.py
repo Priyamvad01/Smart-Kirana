@@ -206,10 +206,11 @@ def test_shopkeeper_udhaar_dashboard_uses_constant_query_count() -> None:
             assert all(c["ledger_reconciled"] for c in r8.json()["data"]["customers"])
 
             # Strictly constant O(1) SQL queries regardless of customer count
+            # (11 baseline + 2 batched queries for processed refunds and lost disputes in Phase 76).
             assert queries_for_8 == queries_for_2, (
                 f"Expected constant query count, got 2->{queries_for_2}, 8->{queries_for_8}"
             )
-            assert queries_for_8 <= 12
+            assert queries_for_8 <= 14
         finally:
             if event.contains(engine, "before_cursor_execute", count_sql):
                 event.remove(engine, "before_cursor_execute", count_sql)

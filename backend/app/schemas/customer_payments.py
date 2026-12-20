@@ -26,7 +26,13 @@ CustomerUnavailablePaymentMethodReason = Literal[
     "GATEWAY_NOT_CONFIGURED",
     "INVOICE_ALREADY_SETTLED",
 ]
-PaymentVerificationStatusLiteral = Literal["PENDING", "VERIFIED", "FAILED", "REJECTED"]
+PaymentVerificationStatusLiteral = Literal[
+    "PENDING",
+    "VERIFIED",
+    "FAILED",
+    "REJECTED",
+    "EXPIRED",
+]
 
 _UPI_REF_RE = re.compile(r"^[A-Za-z0-9._-]{6,64}$")
 _MAX_MONEY_DECIMAL = Decimal("9999999999.99")
@@ -125,6 +131,7 @@ class CustomerInvoicePaymentRecordData(BaseModel):
     verification_status: PaymentVerificationStatusLiteral
     reference: str | None = None
     verified_at: datetime | None = None
+    reservation_expires_at: datetime | None = None
     created_at: datetime
 
 
@@ -189,6 +196,8 @@ class CustomerInvoicePaymentInterfaceData(BaseModel):
     net_payable_total: Decimal
     paid_amount: Decimal
     pending_payment_amount: Decimal
+    reserved_razorpay_amount: Decimal = Decimal("0.00")
+    available_for_razorpay_amount: Decimal | None = None
     outstanding_amount: Decimal
     excess_paid_amount: Decimal = Decimal("0.00")
     has_excess_payment: bool = False

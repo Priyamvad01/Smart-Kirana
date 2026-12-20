@@ -44,6 +44,9 @@ EXPECTED_DOMAIN_TABLES: set[str] = {
     "invoice_adjustments",
     "invoice_adjustment_audit_logs",
     "payments",
+    "razorpay_refunds",
+    "razorpay_disputes",
+    "razorpay_webhook_events",
     "gateway_expenses",
     "udhaar_ledger_entries",
     "fcm_device_tokens",
@@ -131,7 +134,7 @@ def _assert_schema_objects_present(engine: Engine) -> None:
                 )
             ).scalars()
         )
-        assert len(tables) == 25
+        assert len(tables) == 28
         assert tables == EXPECTED_DOMAIN_TABLES
         assert "store_counters" not in tables
 
@@ -275,7 +278,7 @@ def test_alembic_rejects_non_postgresql_url_without_exposing_password() -> None:
     cfg = _make_alembic_config("sqlite+pysqlite:///:memory:")
     with pytest.raises(DatabaseConfigurationError):
         command.current(cfg)
-    assert ScriptDirectory.from_config(cfg).get_current_head() == "a94c2f3e8d10"
+    assert ScriptDirectory.from_config(cfg).get_current_head() == "e5a9c32d7f44"
 
 
 def test_primary_database_matches_migrated_schema_read_only() -> None:
@@ -285,7 +288,7 @@ def test_primary_database_matches_migrated_schema_read_only() -> None:
         alembic_ver = conn.execute(
             text("SELECT version_num FROM alembic_version")
         ).scalar_one()
-        assert alembic_ver == "a94c2f3e8d10"
+        assert alembic_ver == "e5a9c32d7f44"
 
     _assert_schema_objects_present(engine)
 

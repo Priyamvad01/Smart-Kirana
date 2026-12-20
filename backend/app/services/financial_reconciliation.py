@@ -16,6 +16,8 @@ from app.models.billing import (
     Invoice,
     InvoiceAdjustment,
     Payment,
+    RazorpayDispute,
+    RazorpayRefund,
     UdhaarLedgerEntry,
 )
 from app.models.catalog import Customer
@@ -71,6 +73,20 @@ def run_store_financial_reconciliation(
     gateway_expenses = list(
         db.scalars(
             apply_store_scope(select(GatewayExpense), GatewayExpense, store_id=store_id)
+        )
+    )
+    refunds = list(
+        db.scalars(
+            apply_store_scope(select(RazorpayRefund), RazorpayRefund, store_id=store_id).order_by(
+                RazorpayRefund.created_at.asc(), RazorpayRefund.id.asc()
+            )
+        )
+    )
+    disputes = list(
+        db.scalars(
+            apply_store_scope(select(RazorpayDispute), RazorpayDispute, store_id=store_id).order_by(
+                RazorpayDispute.created_at.asc(), RazorpayDispute.id.asc()
+            )
         )
     )
 
@@ -178,6 +194,19 @@ def run_store_financial_reconciliation(
             )
             continue
 
+        if pay.payment_mode != "RAZORPAY" and (
+            pay.verification_status == "EXPIRED" or pay.reservation_expires_at is not None
+        ):
+            issues.append(
+                FinancialReconciliationIssueData(
+                    category="INVALID_RESERVATION_STATE",
+                    severity="HIGH",
+                    invoice_id=inv.id,
+                    payment_id=pay.id,
+                    detail="Non-Razorpay payment unexpectedly carries Razorpay reservation expiry state.",
+                )
+            )
+
         if (
             pay.payment_mode == "UPI"
             and pay.upi_reference
@@ -282,6 +311,98 @@ def run_store_financial_reconciliation(
                 )
             )
 
+    # 5. Refund checks: total active/processed <= payment amount & REFUND_DEBIT presence
+    refund_sum_by_payment: dict[uuid.UUID, Decimal] = defaultdict(lambda: ZERO_MONEY)
+    for ref in refunds:
+        pay = payments_by_id.get(ref.payment_id)
+        inv = invoices_by_id.get(ref.invoice_id)
+        if pay is None or inv is None or ref.store_id != pay.store_id or ref.customer_id != pay.customer_id:
+            issues.append(
+                FinancialReconciliationIssueData(
+                    category="OWNERSHIP_MISMATCH",
+                    severity="CRITICAL",
+                    invoice_id=ref.invoice_id,
+                    payment_id=ref.payment_id,
+                    detail="Refund ownership does not match parent payment/invoice.",
+                )
+            )
+            continue
+        if ref.status in ("PENDING", "UNKNOWN", "PROCESSED"):
+            refund_sum_by_payment[ref.payment_id] += ref.amount_inr.quantize(ZERO_MONEY)
+        refund_debit = ledger_by_ref.get(("REFUND", ref.id, "REFUND_DEBIT"))
+        if ref.status == "PROCESSED" and _is_udhaar_eligible(inv):
+            if refund_debit is None:
+                issues.append(
+                    FinancialReconciliationIssueData(
+                        category="MISSING_REFUND_DEBIT",
+                        severity="CRITICAL",
+                        invoice_id=inv.id,
+                        payment_id=pay.id,
+                        detail="Processed refund is missing its REFUND_DEBIT ledger entry.",
+                    )
+                )
+        elif ref.status != "PROCESSED" and refund_debit is not None:
+            issues.append(
+                FinancialReconciliationIssueData(
+                    category="UNEXPECTED_NON_PROCESSED_REFUND_DEBIT",
+                    severity="CRITICAL",
+                    invoice_id=inv.id,
+                    payment_id=pay.id,
+                    detail=f"Refund in status {ref.status} unexpectedly has a REFUND_DEBIT entry.",
+                )
+            )
+
+    for pay_id, total_ref in refund_sum_by_payment.items():
+        pay = payments_by_id.get(pay_id)
+        if pay is not None and total_ref.quantize(ZERO_MONEY) > pay.amount.quantize(ZERO_MONEY):
+            issues.append(
+                FinancialReconciliationIssueData(
+                    category="REFUND_EXCEEDS_PAYMENT",
+                    severity="CRITICAL",
+                    invoice_id=pay.invoice_id,
+                    payment_id=pay.id,
+                    detail=f"Refunds total {total_ref} exceeds captured payment amount {pay.amount}.",
+                )
+            )
+
+    # 6. Dispute/chargeback checks: CHARGEBACK_DEBIT only when status == 'lost'
+    for disp in disputes:
+        pay = payments_by_id.get(disp.payment_id)
+        inv = invoices_by_id.get(disp.invoice_id)
+        if pay is None or inv is None or disp.store_id != pay.store_id or disp.customer_id != pay.customer_id:
+            issues.append(
+                FinancialReconciliationIssueData(
+                    category="OWNERSHIP_MISMATCH",
+                    severity="CRITICAL",
+                    invoice_id=disp.invoice_id,
+                    payment_id=disp.payment_id,
+                    detail="Dispute ownership does not match parent payment/invoice.",
+                )
+            )
+            continue
+        cb_debit = ledger_by_ref.get(("DISPUTE", disp.id, "CHARGEBACK_DEBIT"))
+        if disp.status == "lost" and _is_udhaar_eligible(inv):
+            if cb_debit is None:
+                issues.append(
+                    FinancialReconciliationIssueData(
+                        category="MISSING_CHARGEBACK_DEBIT",
+                        severity="CRITICAL",
+                        invoice_id=inv.id,
+                        payment_id=pay.id,
+                        detail="Lost dispute is missing its CHARGEBACK_DEBIT ledger entry.",
+                    )
+                )
+        elif disp.status != "lost" and cb_debit is not None:
+            issues.append(
+                FinancialReconciliationIssueData(
+                    category="UNEXPECTED_NON_LOST_CHARGEBACK_DEBIT",
+                    severity="CRITICAL",
+                    invoice_id=inv.id,
+                    payment_id=pay.id,
+                    detail=f"Dispute in status {disp.status} unexpectedly has a CHARGEBACK_DEBIT entry.",
+                )
+            )
+
     return FinancialReconciliationReportData(
         store_id=store_id,
         is_reconciled=len(issues) == 0,
@@ -290,6 +411,8 @@ def run_store_financial_reconciliation(
         checked_adjustments=len(adjustments),
         checked_ledger_entries=len(ledger_entries),
         checked_gateway_expenses=len(gateway_expenses),
+        checked_refunds=len(refunds),
+        checked_disputes=len(disputes),
         issue_count=len(issues),
         issues=issues,
     )

@@ -1,6 +1,7 @@
 """Read-only & Direct UPI pending-submission services for Customer Payment Interface (Phases 50–51)."""
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 import uuid
 
@@ -17,7 +18,14 @@ from app.core.exceptions import (
     NotFoundException,
 )
 from app.core.logging import get_logger
-from app.models.billing import Invoice, InvoiceAdjustment, InvoiceItem, Payment
+from app.models.billing import (
+    Invoice,
+    InvoiceAdjustment,
+    InvoiceItem,
+    Payment,
+    RazorpayDispute,
+    RazorpayRefund,
+)
 from app.models.order import Order
 from app.models.store_auth import Store
 from app.schemas.common import PaginationMeta
@@ -83,11 +91,187 @@ class InvoiceFinancialSnapshot:
     payment_status: CustomerPaymentStatusLiteral
 
 
+@dataclass(frozen=True)
+class RazorpayReservationSnapshot:
+    """Authoritative Razorpay pending-reservation balance snapshot for one invoice."""
+
+    financials: InvoiceFinancialSnapshot
+    active_razorpay_reserved_amount: Decimal
+    available_for_razorpay_amount: Decimal
+    expired_candidate_count: int
+
+
+def is_razorpay_reservation_active(
+    *,
+    payment_mode: str,
+    verification_status: str,
+    reservation_expires_at: datetime | None,
+    now: datetime,
+) -> bool:
+    """Return True iff a Razorpay PENDING payment currently reserves invoice balance.
+
+    Legacy PENDING Razorpay rows with ``reservation_expires_at IS NULL`` are
+    conservatively treated as active until verified, failed, or manually expired.
+    """
+    if payment_mode != "RAZORPAY" or verification_status != "PENDING":
+        return False
+    if reservation_expires_at is None:
+        return True
+    expires_utc = (
+        reservation_expires_at
+        if reservation_expires_at.tzinfo is not None
+        else reservation_expires_at.replace(tzinfo=UTC)
+    )
+    now_utc = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    return expires_utc > now_utc
+
+
+def compute_razorpay_reservation_snapshot(
+    db: Session,
+    *,
+    store_id: uuid.UUID,
+    invoice: Invoice,
+    now: datetime | None = None,
+) -> RazorpayReservationSnapshot:
+    """Compute outstanding balance minus active unexpired PENDING Razorpay reservations."""
+    effective_now = now if now is not None else datetime.now(UTC)
+    financials = compute_invoice_financials(db, store_id=store_id, invoice=invoice)
+    pending_rzp_rows = list(
+        db.execute(
+            apply_store_scope(
+                select(Payment.amount, Payment.reservation_expires_at),
+                Payment,
+                store_id=store_id,
+            ).where(
+                Payment.invoice_id == invoice.id,
+                Payment.payment_mode == "RAZORPAY",
+                Payment.verification_status == "PENDING",
+            )
+        ).all()
+    )
+    active_reserved = ZERO_MONEY
+    expired_candidates = 0
+    for pay_amount, expires_at in pending_rzp_rows:
+        if is_razorpay_reservation_active(
+            payment_mode="RAZORPAY",
+            verification_status="PENDING",
+            reservation_expires_at=expires_at,
+            now=effective_now,
+        ):
+            active_reserved += Decimal(pay_amount).quantize(ZERO_MONEY)
+        else:
+            expired_candidates += 1
+
+    active_reserved = active_reserved.quantize(ZERO_MONEY)
+    available = max(
+        ZERO_MONEY,
+        (financials.outstanding_amount - active_reserved).quantize(ZERO_MONEY),
+    )
+    return RazorpayReservationSnapshot(
+        financials=financials,
+        active_razorpay_reserved_amount=active_reserved,
+        available_for_razorpay_amount=available,
+        expired_candidate_count=expired_candidates,
+    )
+
+
+def expire_overdue_razorpay_reservations(
+    db: Session,
+    *,
+    store_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    now: datetime | None = None,
+) -> list[Payment]:
+    """Idempotently persist overdue PENDING Razorpay orders as EXPIRED under an Invoice lock.
+
+    Caller must hold a ``SELECT ... FOR UPDATE`` lock on the parent Invoice row.
+    """
+    effective_now = now if now is not None else datetime.now(UTC)
+    overdue_payments = list(
+        db.scalars(
+            apply_store_scope(select(Payment), Payment, store_id=store_id)
+            .where(
+                Payment.invoice_id == invoice_id,
+                Payment.payment_mode == "RAZORPAY",
+                Payment.verification_status == "PENDING",
+                Payment.reservation_expires_at.is_not(None),
+                Payment.reservation_expires_at <= effective_now,
+            )
+            .order_by(Payment.created_at.asc(), Payment.id.asc())
+            .with_for_update()
+        )
+    )
+    for payment in overdue_payments:
+        payment.verification_status = "EXPIRED"
+        customer_payments_logger.info(
+            "Expired overdue Razorpay reservation store=%s invoice_id=%s payment_id=%s order_id=%s amount=%s",
+            store_id,
+            invoice_id,
+            payment.id,
+            payment.razorpay_order_id,
+            str(payment.amount),
+        )
+    return overdue_payments
+
+
+def reconcile_expired_razorpay_reservations(
+    db: Session,
+    *,
+    store_id: uuid.UUID,
+    invoice_id: uuid.UUID | None = None,
+    now: datetime | None = None,
+) -> int:
+    """Safely and idempotently persist EXPIRED status for overdue Razorpay reservations.
+
+    Locks affected invoices in deterministic ascending ID order to avoid deadlocks.
+    """
+    effective_now = now if now is not None else datetime.now(UTC)
+    candidate_stmt = apply_store_scope(
+        select(Payment.invoice_id), Payment, store_id=store_id
+    ).where(
+        Payment.payment_mode == "RAZORPAY",
+        Payment.verification_status == "PENDING",
+        Payment.reservation_expires_at.is_not(None),
+        Payment.reservation_expires_at <= effective_now,
+    )
+    if invoice_id is not None:
+        candidate_stmt = candidate_stmt.where(Payment.invoice_id == invoice_id)
+
+    invoice_ids = sorted(set(db.scalars(candidate_stmt).all()))
+    if not invoice_ids:
+        return 0
+
+    total_expired = 0
+    for inv_id in invoice_ids:
+        locked_invoice = db.scalar(
+            apply_store_scope(select(Invoice), Invoice, store_id=store_id)
+            .where(Invoice.id == inv_id)
+            .with_for_update()
+        )
+        if locked_invoice is None:
+            continue
+        expired_rows = expire_overdue_razorpay_reservations(
+            db,
+            store_id=store_id,
+            invoice_id=locked_invoice.id,
+            now=effective_now,
+        )
+        total_expired += len(expired_rows)
+
+    if total_expired > 0:
+        db.commit()
+    else:
+        db.rollback()
+    return total_expired
+
+
 def derive_invoice_financial_snapshot(
     *,
     original_total: Decimal,
     adjustment_rows: list[tuple[str, Decimal]],
     payment_rows: list[tuple[str, Decimal]],
+    refund_debit_rows: list[Decimal] | tuple[Decimal, ...] = (),
+    chargeback_debit_rows: list[Decimal] | tuple[Decimal, ...] = (),
 ) -> InvoiceFinancialSnapshot:
     """Pure single-source-of-truth Decimal financial formula for one invoice."""
     clean_original = original_total.quantize(ZERO_MONEY)
@@ -109,16 +293,32 @@ def derive_invoice_financial_snapshot(
         ),
     )
 
-    paid_amount = ZERO_MONEY
+    gross_paid_amount = ZERO_MONEY
     pending_amount = ZERO_MONEY
     for status_val, pay_amount in payment_rows:
         quantized = pay_amount.quantize(ZERO_MONEY)
         if status_val == "VERIFIED":
-            paid_amount += quantized
+            gross_paid_amount += quantized
         elif status_val == "PENDING":
             pending_amount += quantized
 
-    paid_amount = paid_amount.quantize(ZERO_MONEY)
+    refund_debit_total = sum(
+        (Decimal(r).quantize(ZERO_MONEY) for r in refund_debit_rows),
+        ZERO_MONEY,
+    ).quantize(ZERO_MONEY)
+    chargeback_debit_total = sum(
+        (Decimal(c).quantize(ZERO_MONEY) for c in chargeback_debit_rows),
+        ZERO_MONEY,
+    ).quantize(ZERO_MONEY)
+
+    # ARCH-09: Completed refunds and lost chargebacks reduce net verified paid amount
+    # (re-opening Udhaar outstanding unless paired with an explicit CREDIT Adjustment Note).
+    paid_amount = max(
+        ZERO_MONEY,
+        (gross_paid_amount - refund_debit_total - chargeback_debit_total).quantize(
+            ZERO_MONEY
+        ),
+    )
     pending_amount = pending_amount.quantize(ZERO_MONEY)
 
     raw_balance = (net_payable_total - paid_amount).quantize(ZERO_MONEY)
@@ -179,10 +379,38 @@ def compute_invoice_financials(
             ).where(Payment.invoice_id == invoice.id)
         ).all()
     )
+    refund_debit_rows = [
+        Decimal(a)
+        for a in db.scalars(
+            apply_store_scope(
+                select(RazorpayRefund.amount_inr),
+                RazorpayRefund,
+                store_id=store_id,
+            ).where(
+                RazorpayRefund.invoice_id == invoice.id,
+                RazorpayRefund.status == "PROCESSED",
+            )
+        ).all()
+    ]
+    chargeback_debit_rows = [
+        Decimal(a)
+        for a in db.scalars(
+            apply_store_scope(
+                select(RazorpayDispute.amount_inr),
+                RazorpayDispute,
+                store_id=store_id,
+            ).where(
+                RazorpayDispute.invoice_id == invoice.id,
+                RazorpayDispute.status == "lost",
+            )
+        ).all()
+    ]
     return derive_invoice_financial_snapshot(
         original_total=invoice.original_total,
         adjustment_rows=[(str(t), Decimal(a)) for t, a in adjustment_rows],
         payment_rows=[(str(s), Decimal(a)) for s, a in payment_rows],
+        refund_debit_rows=refund_debit_rows,
+        chargeback_debit_rows=chargeback_debit_rows,
     )
 
 
@@ -228,11 +456,43 @@ def compute_batch_invoice_financials(
     ).all():
         pay_by_invoice[inv_id].append((str(status_val), Decimal(pay_amount)))
 
+    refund_by_invoice: dict[uuid.UUID, list[Decimal]] = {
+        inv_id: [] for inv_id in invoice_ids
+    }
+    for inv_id, ref_amount in db.execute(
+        apply_store_scope(
+            select(RazorpayRefund.invoice_id, RazorpayRefund.amount_inr),
+            RazorpayRefund,
+            store_id=store_id,
+        ).where(
+            RazorpayRefund.invoice_id.in_(invoice_ids),
+            RazorpayRefund.status == "PROCESSED",
+        )
+    ).all():
+        refund_by_invoice[inv_id].append(Decimal(ref_amount))
+
+    chargeback_by_invoice: dict[uuid.UUID, list[Decimal]] = {
+        inv_id: [] for inv_id in invoice_ids
+    }
+    for inv_id, disp_amount in db.execute(
+        apply_store_scope(
+            select(RazorpayDispute.invoice_id, RazorpayDispute.amount_inr),
+            RazorpayDispute,
+            store_id=store_id,
+        ).where(
+            RazorpayDispute.invoice_id.in_(invoice_ids),
+            RazorpayDispute.status == "lost",
+        )
+    ).all():
+        chargeback_by_invoice[inv_id].append(Decimal(disp_amount))
+
     return {
         inv.id: derive_invoice_financial_snapshot(
             original_total=inv.original_total,
             adjustment_rows=adj_by_invoice.get(inv.id, []),
             payment_rows=pay_by_invoice.get(inv.id, []),
+            refund_debit_rows=refund_by_invoice.get(inv.id, []),
+            chargeback_debit_rows=chargeback_by_invoice.get(inv.id, []),
         )
         for inv in invoices
     }
@@ -384,6 +644,7 @@ def _to_customer_payment_record(payment: Payment) -> CustomerInvoicePaymentRecor
         verification_status=payment.verification_status,  # type: ignore[arg-type]
         reference=payment.upi_reference or payment.razorpay_payment_id or payment.razorpay_order_id,
         verified_at=payment.verified_at,
+        reservation_expires_at=payment.reservation_expires_at,
         created_at=payment.created_at,
     )
 
@@ -429,7 +690,10 @@ def _build_customer_payment_interface_data(
         )
     )
 
-    financials = compute_invoice_financials(db, store_id=store.id, invoice=invoice)
+    reservation_snapshot = compute_razorpay_reservation_snapshot(
+        db, store_id=store.id, invoice=invoice
+    )
+    financials = reservation_snapshot.financials
 
     available_methods, unavailable_methods = _build_payment_methods_context(
         store=store,
@@ -459,6 +723,8 @@ def _build_customer_payment_interface_data(
         net_payable_total=financials.net_payable_total,
         paid_amount=financials.paid_amount,
         pending_payment_amount=financials.pending_payment_amount,
+        reserved_razorpay_amount=reservation_snapshot.active_razorpay_reserved_amount,
+        available_for_razorpay_amount=reservation_snapshot.available_for_razorpay_amount,
         outstanding_amount=financials.outstanding_amount,
         excess_paid_amount=financials.excess_paid_amount,
         has_excess_payment=financials.has_excess_payment,

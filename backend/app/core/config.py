@@ -119,6 +119,12 @@ class Settings(BaseSettings):
     RATE_LIMIT_SEARCH_PER_MINUTE: int = Field(default=60, ge=1, le=5000)
     RATE_LIMIT_DEVICE_TOKEN_PER_MINUTE: int = Field(default=30, ge=1, le=1000)
     RATE_LIMIT_WEBHOOK_PER_MINUTE: int = Field(default=120, ge=1, le=10000)
+    RATE_LIMIT_RAZORPAY_ORDER_PER_CUSTOMER: int = Field(default=10, ge=1, le=1000)
+    RATE_LIMIT_RAZORPAY_ORDER_PER_STORE: int = Field(default=120, ge=1, le=10000)
+    RATE_LIMIT_RAZORPAY_ORDER_PER_IP: int = Field(default=30, ge=1, le=5000)
+    RATE_LIMIT_RAZORPAY_VERIFY_PER_CUSTOMER: int = Field(default=15, ge=1, le=1000)
+    RATE_LIMIT_RAZORPAY_VERIFY_PER_STORE: int = Field(default=180, ge=1, le=10000)
+    RATE_LIMIT_RAZORPAY_VERIFY_PER_IP: int = Field(default=45, ge=1, le=5000)
 
     # --- PostgreSQL Database & Pool (SecretStr prevents accidental credential logging) ---
     DATABASE_URL: SecretStr | None = None
@@ -188,6 +194,11 @@ class Settings(BaseSettings):
     RAZORPAY_MOCK_MODE: bool = False
     RAZORPAY_API_BASE_URL: str = "https://api.razorpay.com"
     RAZORPAY_API_TIMEOUT_SECONDS: float = Field(default=10.0, ge=1.0, le=60.0)
+    RAZORPAY_ORDER_RESERVATION_MINUTES: int = Field(default=30, ge=1, le=1440)
+    RAZORPAY_WEBHOOK_MAX_RETRIES: int = Field(default=5, ge=0, le=20)
+    RAZORPAY_WEBHOOK_PROCESSING_TIMEOUT_SECONDS: int = Field(default=120, ge=10, le=3600)
+    RAZORPAY_WEBHOOK_RETRY_BASE_SECONDS: int = Field(default=30, ge=1, le=3600)
+    RAZORPAY_WEBHOOK_MAX_BODY_BYTES: int = Field(default=262_144, ge=1024, le=10_485_760)
     RAZORPAY_KEY_ID: str | None = None
     RAZORPAY_KEY_SECRET: SecretStr | None = None
     RAZORPAY_WEBHOOK_SECRET: SecretStr | None = None

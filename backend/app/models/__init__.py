@@ -9,6 +9,9 @@ from app.models.billing import (
     InvoiceItem,
     OcrSession,
     Payment,
+    RazorpayDispute,
+    RazorpayRefund,
+    RazorpayWebhookEvent,
     UdhaarLedgerEntry,
 )
 from app.models.catalog import Category, Customer, Product
@@ -49,6 +52,9 @@ __all__ = [
     "InvoiceAdjustment",
     "InvoiceAdjustmentAuditLog",
     "Payment",
+    "RazorpayRefund",
+    "RazorpayDispute",
+    "RazorpayWebhookEvent",
     "GatewayExpense",
     "UdhaarLedgerEntry",
     "FcmDeviceToken",

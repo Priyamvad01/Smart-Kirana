@@ -19,8 +19,16 @@ UdhaarEntryTypeLiteral = Literal[
     "PAYMENT_CREDIT",
     "ADJUSTMENT_DEBIT",
     "ADJUSTMENT_CREDIT",
+    "REFUND_DEBIT",
+    "CHARGEBACK_DEBIT",
 ]
-UdhaarReferenceTypeLiteral = Literal["INVOICE", "PAYMENT", "ADJUSTMENT"]
+UdhaarReferenceTypeLiteral = Literal[
+    "INVOICE",
+    "PAYMENT",
+    "ADJUSTMENT",
+    "REFUND",
+    "DISPUTE",
+]
 
 
 class UdhaarLedgerEntryData(BaseModel):

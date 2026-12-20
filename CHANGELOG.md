@@ -2,6 +2,30 @@
 
 Notable milestones across the approved 12-Part, 70-Phase roadmap. For complete per-phase logs and verification counts, see [DEVELOPMENT_PROGRESS.md](./DEVELOPMENT_PROGRESS.md).
 
+## `2026-12-21` — Phase 76: Razorpay Hardening (Refund & Chargeback Management)
+- **Fixed (Issue #6 in `KNOWN_ISSUES.md` — all 6 Razorpay audit findings now resolved):** Implemented approved `ARCH-09` with `razorpay_refunds`, `razorpay_disputes`, and expanded `udhaar_ledger_entries` (`REFUND_DEBIT`, `CHARGEBACK_DEBIT`; Alembic `e5a9c32d7f44`, `28` domain tables total). Added shopkeeper-only full/partial refund creation & `GET /v1/refunds/{id}` verification, `refund.*` & `payment.dispute.*` webhook handlers inside Phase 74's event ledger, 5 reconciliation checks, and 4 shopkeeper endpoints (`93` OpenAPI ops total).
+- **Verified:** `smart_kirana` upgraded to `e5a9c32d7f44`, `alembic check` clean, focused `20/20`, full backend `202/203` + `test_performance_optimizations.py` `2/2` (`203` passing), mobile `tsc --noEmit` (`0` errors). *(All Phase 71–76 changes held locally pending combined GitHub sync.)*
+
+## `2026-12-21` — Phase 75: Razorpay Hardening (Webhook Request Size Protection)
+- **Fixed (Issue #5 in `KNOWN_ISSUES.md`):** Replaced unbounded `await request.body()` on `POST /api/v1/webhooks/razorpay` with streaming `_read_bounded_webhook_body` bounded by `RAZORPAY_WEBHOOK_MAX_BODY_BYTES` (`default=262144` / `256 KiB`, `1024..10485760`), rejecting oversized bodies with `413 WEBHOOK_PAYLOAD_TOO_LARGE` before HMAC verification, JSON parsing, or DB persistence while preserving exact raw bytes. Zero DB migrations.
+- **Verified:** Focused `test_razorpay_webhook_body_size.py` (`3 passed in 3.18s`) and full backend `pytest -q` (`199 passed in 206.68s (0:03:26)`). *(Issue #6 remains open; WhatsApp webhook body-size cap noted separately; changes held locally with Phases 71–74 pending combined sync.)*
+
+## `2026-12-21` — Phase 74: Razorpay Hardening (Webhook Event Management & Audit Trail)
+- **Fixed (Issue #4 in `KNOWN_ISSUES.md`):** Added `razorpay_webhook_events` (Alembic `d4f8b21c6e33`, `26` domain tables total) with `UNIQUE(provider_event_id)` (`X-Razorpay-Event-Id` header or `body_sha256:` raw-body fallback), minimal non-PII summary JSONB, atomic claiming & concurrent-worker protection (`409 WEBHOOK_EVENT_IN_PROGRESS`), bounded retry (`FAILED_RETRYABLE` / `FAILED_PERMANENT`), stale-`PROCESSING` recovery (`recover_stale_razorpay_webhook_events`), and shopkeeper-only `GET /api/v1/shopkeeper/financial-reconciliation/webhook-events` (`89` OpenAPI ops total).
+- **Verified:** `smart_kirana` upgraded to `d4f8b21c6e33`, `alembic check` clean, and full backend `pytest -q` (`196 passed in 617.05s (0:10:17)`). *(Issues #5–#6 remain open; changes held locally with Phases 71–73 pending combined sync.)*
+
+## `2026-12-21` — Phase 73: Razorpay Hardening (Order & Verification Rate Limiting)
+- **Fixed (Issue #3 in `KNOWN_ISSUES.md`):** Added dedicated, independent multi-scope rate limits (`customer`, `store`, `IP`) using trusted JWT identity and spoof-resistant IP extraction on Razorpay order creation and checkout verification (`RATE_LIMIT_RAZORPAY_{ORDER,VERIFY}_PER_{CUSTOMER,STORE,IP}`, atomic 2-phase `check_and_record_many` preventing shared-bucket quota bleed, `429 RATE_LIMITED` + `Retry-After`). Single-worker in-memory limitation documented. Zero DB migrations.
+- **Verified:** Focused suites (`23 passed in 48.94s`) and full backend `pytest -q` (`191 passed, 1 warning in 373.31s (0:06:13)`). *(Issues #4–#6 remain open; changes held locally with Phases 71–72 pending combined sync.)*
+
+## `2026-12-21` — Phase 72: Razorpay Hardening (Server-Side Payment Status Verification)
+- **Fixed (Issue #2 in `KNOWN_ISSUES.md`):** Hardened checkout verification (`verify_customer_razorpay_payment`) to independently call Razorpay `GET /v1/payments/{id}` (`RazorpayHttpGatewayClient.fetch_payment`) strictly outside DB write locks after HMAC-SHA256 validation, verifying exact integer paise amount, `INR` currency, `order_id`, `payment_id`, and `status == "captured"` before locked `SELECT ... FOR UPDATE` settlement and idempotent `GatewayExpense` recording. Preserved Phase 71 expiry/late-capture rules and webhook safeguards. Zero DB migrations.
+- **Verified:** Focused Razorpay suites (`14 passed in 23.66s`) and full backend `pytest -q` (`187 passed, 1 warning in 364.34s (0:06:04)`). *(Issues #3–#6 remain open; changes held locally with Phase 71 pending combined sync.)*
+
+## `2026-12-21` — Phase 71: Razorpay Hardening (Multiple Pending Orders)
+- **Fixed (Issue #1 in `KNOWN_ISSUES.md`):** Prevented multiple/concurrent `PENDING` Razorpay orders from collectively exceeding an invoice's payable balance via persisted reservation expiry (`payments.reservation_expires_at`, `'EXPIRED'` status, `ck_payments_expired_razorpay_only`, partial index `ix_payments_active_razorpay_reservations` in Alembic `c3e7a19b4d22`), configurable `RAZORPAY_ORDER_RESERVATION_MINUTES` (`default=30`), locked `SELECT ... FOR UPDATE` balance re-validation (`409 INSUFFICIENT_AVAILABLE_BALANCE`), idempotent expiry reconciliation, explicit late-capture handling (`EXPIRED -> VERIFIED` when payable, `409 LATE_PAYMENT_EXCEEDS_OUTSTANDING` when over-settled), and `INVALID_RESERVATION_STATE` reconciliation defense.
+- **Verified:** `smart_kirana` upgraded to `c3e7a19b4d22`, `alembic check` clean, `backend/tests/test_razorpay_pending_reservations.py` (`6/6` passed covering all 15 scenarios + migration round-trip), full backend suite `182/184` + `test_migrations.py` `5/5` after head pin update (`184` passing total), mobile `tsc --noEmit` (`0` errors). *(Issues #2–#6 remain open.)*
+
 ## `2026-12-21` — Phase 70 & Final GitHub Synchronization
 - **Added:** `mobile/eas.json` (Android APK/AAB build profiles for `com.smartkirana.app`), `DEPLOYMENT.md`, `PROJECT_MASTER_REPORT.md`, `ARCHITECTURE_DECISIONS.md`, `KNOWN_ISSUES.md`, `CHANGELOG.md`, `ANTIGRAVITY_HANDOFF.md`.
 - **Updated:** `PROJECT_ROADMAP.md` (final status tags for all 70 phases), `DEVELOPMENT_PROGRESS.md` (`70/70` completed), `README.md`, `backend/README.md`, `mobile/README.md`.

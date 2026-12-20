@@ -152,7 +152,7 @@ def test_openapi_contract_health_and_error_envelopes() -> None:
             assert spec.get("summary"), f"Missing OpenAPI summary for {op}"
             if op not in public_allowlist:
                 assert spec.get("security"), f"Unexpected unsecured operation {op}"
-    assert total_ops == 88
+    assert total_ops == 93
 
     test_settings = _make_p66_settings()
     with _isolated_migrated_db() as (_engine, session_factory):

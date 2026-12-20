@@ -13,6 +13,7 @@ import time
 
 from fastapi import Depends, Request
 
+from app.api.dependencies import AuthenticatedActor, require_customer
 from app.core.config import Settings, get_settings
 from app.core.exceptions import RateLimitException
 from app.core.logging import get_logger
@@ -84,6 +85,57 @@ class InMemoryRateLimiter:
             timestamps.append(now)
             return True, 0
 
+    def check_and_record_many(
+        self,
+        *,
+        checks: list[tuple[str, str, int]],
+        window_seconds: int,
+        now_monotonic: float | None = None,
+    ) -> tuple[bool, int, str | None]:
+        """Atomically check all (bucket, client_key, max_requests) scopes before recording hits.
+
+        If any scope exceeds its limit, no hit is recorded on any scope so a throttled
+        actor cannot bleed quota from shared store or IP buckets.
+        """
+        now = time.monotonic() if now_monotonic is None else float(now_monotonic)
+        cutoff = now - float(window_seconds)
+
+        with self._lock:
+            if (
+                len(self._buckets) >= _MAX_TRACKED_KEYS
+                or (now - self._last_prune_monotonic) >= max(window_seconds, 60)
+            ):
+                self._prune_stale_locked(now, window_seconds)
+
+            blocked_retry_after = 0
+            blocked_bucket: str | None = None
+            resolved_deques: list[deque[float]] = []
+
+            for bucket, client_key, max_requests in checks:
+                key = (bucket, client_key)
+                timestamps = self._buckets.get(key)
+                if timestamps is None:
+                    timestamps = deque()
+                    self._buckets[key] = timestamps
+                else:
+                    while timestamps and timestamps[0] <= cutoff:
+                        timestamps.popleft()
+
+                if len(timestamps) >= max_requests:
+                    oldest = timestamps[0]
+                    retry_after = max(1, int(math.ceil((oldest + window_seconds) - now)))
+                    if retry_after > blocked_retry_after:
+                        blocked_retry_after = retry_after
+                        blocked_bucket = bucket
+                resolved_deques.append(timestamps)
+
+            if blocked_bucket is not None:
+                return False, blocked_retry_after, blocked_bucket
+
+            for timestamps in resolved_deques:
+                timestamps.append(now)
+            return True, 0, None
+
 
 def resolve_client_identifier(request: Request, *, settings: Settings) -> str:
     """Resolve client IP safely without trusting spoofed proxy headers by default."""
@@ -145,3 +197,64 @@ def require_rate_limit(
             )
 
     return _rate_limit_dependency
+
+
+def require_customer_scoped_rate_limit(
+    *,
+    bucket_prefix: str,
+    customer_limit_setting: str,
+    store_limit_setting: str,
+    ip_limit_setting: str,
+) -> Callable[..., None]:
+    """Enforce independent customer, store, and IP rate limits using trusted JWT identity."""
+
+    def _scoped_rate_limit_dependency(
+        request: Request,
+        actor: AuthenticatedActor = Depends(require_customer),
+        settings: Settings = Depends(get_settings),
+    ) -> None:
+        if not settings.RATE_LIMIT_ENABLED:
+            return
+        per_customer = int(getattr(settings, customer_limit_setting))
+        per_store = int(getattr(settings, store_limit_setting))
+        per_ip = int(getattr(settings, ip_limit_setting))
+        window_seconds = int(settings.RATE_LIMIT_WINDOW_SECONDS)
+        client_ip = resolve_client_identifier(request, settings=settings)
+
+        # All actor identifiers come strictly from the verified JWT/DB session.
+        checks = [
+            (
+                f"{bucket_prefix}_customer",
+                f"store:{actor.store_id}:user:{actor.user_id}",
+                per_customer,
+            ),
+            (
+                f"{bucket_prefix}_store",
+                f"store:{actor.store_id}",
+                per_store,
+            ),
+            (
+                f"{bucket_prefix}_ip",
+                f"ip:{client_ip}",
+                per_ip,
+            ),
+        ]
+        limiter = _get_app_rate_limiter(request)
+        allowed, retry_after, blocked_bucket = limiter.check_and_record_many(
+            checks=checks,
+            window_seconds=window_seconds,
+        )
+        if not allowed:
+            rate_limit_logger.warning(
+                "Rate limit exceeded bucket=%s path=%s retry_after=%s",
+                blocked_bucket,
+                request.url.path,
+                retry_after,
+            )
+            raise RateLimitException(
+                "Too many requests. Please wait before trying again.",
+                error_code="RATE_LIMITED",
+                retry_after=retry_after,
+            )
+
+    return _scoped_rate_limit_dependency

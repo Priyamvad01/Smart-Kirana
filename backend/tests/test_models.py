@@ -32,6 +32,9 @@ from app.models import (
     UdhaarLedgerEntry,
     User,
     UserSession,
+    RazorpayDispute,
+    RazorpayRefund,
+    RazorpayWebhookEvent,
     WhatsappNotificationDelivery,
     WhatsappShareLog,
 )
@@ -55,6 +58,9 @@ EXPECTED_TABLES: set[str] = {
     "invoice_adjustments",
     "invoice_adjustment_audit_logs",
     "payments",
+    "razorpay_refunds",
+    "razorpay_disputes",
+    "razorpay_webhook_events",
     "gateway_expenses",
     "udhaar_ledger_entries",
     "fcm_device_tokens",
@@ -67,7 +73,7 @@ EXPECTED_TABLES: set[str] = {
 
 def test_all_24_tables_registered_and_exported() -> None:
     """Verify Base.metadata contains the exact approved domain tables (24 initial + 1 WhatsApp delivery)."""
-    assert len(EXPECTED_TABLES) == 25
+    assert len(EXPECTED_TABLES) == 28
     assert set(Base.metadata.tables.keys()) == EXPECTED_TABLES
 
     expected_model_classes = {
@@ -89,6 +95,9 @@ def test_all_24_tables_registered_and_exported() -> None:
         InvoiceAdjustment,
         InvoiceAdjustmentAuditLog,
         Payment,
+        RazorpayRefund,
+        RazorpayDispute,
+        RazorpayWebhookEvent,
         GatewayExpense,
         UdhaarLedgerEntry,
         FcmDeviceToken,
@@ -97,7 +106,7 @@ def test_all_24_tables_registered_and_exported() -> None:
         WhatsappNotificationDelivery,
         WhatsappShareLog,
     }
-    assert len(expected_model_classes) == 25
+    assert len(expected_model_classes) == 28
     for model_cls in expected_model_classes:
         assert hasattr(models_pkg, model_cls.__name__)
 
@@ -107,7 +116,7 @@ def test_mappers_and_bidirectional_relationships_configure_cleanly() -> None:
     configure_mappers()
 
     mappers = list(Base.registry.mappers)
-    assert len(mappers) == 25
+    assert len(mappers) == 28
 
     for mapper in mappers:
         for rel in mapper.relationships:
@@ -130,7 +139,11 @@ def test_root_store_and_tenant_foreign_keys() -> None:
         table = Base.metadata.tables[table_name]
         assert "store_id" in table.c, f"{table_name} missing store_id column"
         store_col = table.c["store_id"]
-        assert store_col.nullable is False
+        if table_name == "razorpay_webhook_events":
+            # Unknown or unsupported provider events cannot always be attributed to a store.
+            assert store_col.nullable is True
+        else:
+            assert store_col.nullable is False
         assert isinstance(store_col.type, PGUUID)
         fks = list(store_col.foreign_keys)
         assert len(fks) == 1

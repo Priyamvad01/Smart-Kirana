@@ -22,6 +22,7 @@ from app.api.orders import shopkeeper_invoices_router, shopkeeper_orders_router
 from app.api.razorpay_payments import (
     customer_razorpay_router,
     razorpay_webhook_router,
+    shopkeeper_razorpay_refunds_router,
     shopkeeper_reconciliation_router,
 )
 from app.api.rbac import customer_rbac_router, shopkeeper_rbac_router
@@ -74,6 +75,7 @@ api_router.include_router(shopkeeper_payments_router)
 api_router.include_router(shopkeeper_outstanding_router)
 api_router.include_router(shopkeeper_udhaar_router)
 api_router.include_router(shopkeeper_reconciliation_router)
+api_router.include_router(shopkeeper_razorpay_refunds_router)
 api_router.include_router(shopkeeper_walkin_router)
 api_router.include_router(shopkeeper_walkin_invoice_payments_router)
 api_router.include_router(shopkeeper_rbac_router)
